@@ -89,6 +89,11 @@ export const cuadreApi = {
     Object.entries(filtros).forEach(([k, v]) => { if (v !== undefined && v !== '' && v !== null) p.append(k, v); });
     return json(`/jornadas/${jornadaId}/cuadre?${p.toString()}`);
   },
+  cuadreArticulos: (jornadaId, filtros = {}) => {
+    const p = new URLSearchParams();
+    Object.entries(filtros).forEach(([k, v]) => { if (v !== undefined && v !== '' && v !== null) p.append(k, v); });
+    return json(`/jornadas/${jornadaId}/cuadre-articulos?${p.toString()}`);
+  },
   crearReconteo: (jornadaId, datos) => json(`/jornadas/${jornadaId}/reconteos`, { method: 'POST', body: datos }),
   exportar: async (jornadaId) => {
     const res = await pedir(`/jornadas/${jornadaId}/exportar`);

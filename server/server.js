@@ -274,6 +274,7 @@ app.post(
 app.get('/api/cuadre/jornadas/:id/planillas', cuadre.planillas);
 app.post('/api/cuadre/jornadas/:id/planillas', cuadre.nuevaPlanilla);
 app.get('/api/cuadre/jornadas/:id/cuadre', cuadre.cuadre);
+app.get('/api/cuadre/jornadas/:id/cuadre-articulos', cuadre.cuadreArticulos);
 app.post('/api/cuadre/jornadas/:id/reconteos', cuadre.nuevoReconteo);
 app.get('/api/cuadre/jornadas/:id/exportar', cuadre.exportar);
 app.get('/api/cuadre/jornadas/:id/cargas', cuadre.cargas);

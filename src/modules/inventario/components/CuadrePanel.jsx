@@ -2,6 +2,40 @@ import React, { useEffect, useState, useCallback } from 'react';
 import { Loader2, Download, RotateCcw, Search, RefreshCw } from 'lucide-react';
 import { cuadreApi, formatoCantidad } from '../services/cuadreApi';
 import EquipoEditor from './EquipoEditor';
+import CuadreArticulos from './CuadreArticulos';
+
+const CLAVE_VISTA = 'cuadre_vista';
+
+/** Cuadre con dos vistas: por bodega (detalle) o por artículo (todas sus bodegas sumadas). */
+export default function CuadrePanel(props) {
+  const [vista, setVista] = useState(() => {
+    try { return localStorage.getItem(CLAVE_VISTA) === 'articulo' ? 'articulo' : 'bodega'; } catch { return 'bodega'; }
+  });
+  const cambiar = (v) => {
+    setVista(v);
+    try { localStorage.setItem(CLAVE_VISTA, v); } catch { /* sin almacenamiento */ }
+  };
+  return (
+    <div className="space-y-4">
+      <div className="flex h-10 w-full sm:w-auto sm:inline-flex rounded-xl border border-slate-300 overflow-hidden bg-white p-0.5">
+        {[['bodega', 'Por bodega'], ['articulo', 'Por artículo (total)']].map(([id, etiqueta]) => (
+          <button key={id} onClick={() => cambiar(id)}
+            className={`flex-1 sm:flex-none px-4 text-xs font-bold rounded-lg ${vista === id ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'}`}>
+            {etiqueta}
+          </button>
+        ))}
+      </div>
+      {vista === 'articulo' ? (
+        <>
+          <h2 className="text-lg font-black text-slate-900">Cuadre por artículo: todas las bodegas sumadas</h2>
+          <CuadreArticulos jornada={props.jornada} bodegas={props.bodegas} notificar={props.notificar} />
+        </>
+      ) : (
+        <CuadrePorBodega {...props} />
+      )}
+    </div>
+  );
+}
 
 const FILTROS = [
   { id: 'diferencias', etiqueta: 'Con diferencia' },
@@ -24,7 +58,7 @@ const ESTADOS = {
 const TAM_PAGINA = 200;
 const clave = (f) => `${f.articulo_codigo}|${f.bodega_codigo}`;
 
-export default function CuadrePanel({ jornada, bodegas, esAdmin, onAbrirPlanilla, notificar }) {
+function CuadrePorBodega({ jornada, bodegas, esAdmin, onAbrirPlanilla, notificar }) {
   const [filtro, setFiltro] = useState('diferencias');
   const [bodega, setBodega] = useState('');
   const [q, setQ] = useState('');
