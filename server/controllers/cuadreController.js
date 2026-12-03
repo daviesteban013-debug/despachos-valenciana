@@ -23,6 +23,7 @@ import {
   actualizarLinea,
   eliminarLinea,
   obtenerCuadre,
+  obtenerCuadrePorArticulo,
   crearReconteo,
   exportarCuadreExcel
 } from '../services/cuadreService.js';
@@ -170,6 +171,12 @@ export const borrarLinea = manejar(async (req, res) => {
 export const cuadre = manejar(async (req, res) => {
   exigirAdmin(req);
   res.json(await obtenerCuadre(idNumerico(req.params.id), req.query));
+});
+
+// Cuadre consolidado por artículo (todas sus bodegas) — solo admin
+export const cuadreArticulos = manejar(async (req, res) => {
+  exigirAdmin(req);
+  res.json(await obtenerCuadrePorArticulo(idNumerico(req.params.id), req.query));
 });
 
 // Traslados sugeridos entre bodegas (solo admin)
