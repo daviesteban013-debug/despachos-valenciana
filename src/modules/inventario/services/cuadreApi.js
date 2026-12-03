@@ -63,16 +63,22 @@ export const cuadreApi = {
   jornada: (id) => json(`/jornadas/${id}`),
   crearJornada: (datos) => json('/jornadas', { method: 'POST', body: datos }),
   actualizarJornada: (id, datos) => json(`/jornadas/${id}`, { method: 'PATCH', body: datos }),
-  importar: (id, { articulos, existencias }) => {
+  importar: (id, { articulos, existencias, nota }) => {
     const form = new FormData();
     if (articulos) form.append('articulos', articulos);
     if (existencias) form.append('existencias', existencias);
+    if (nota) form.append('nota', nota);
     return json(`/jornadas/${id}/importar`, { method: 'POST', form });
   },
+  cargas: (jornadaId) => json(`/jornadas/${jornadaId}/cargas`),
+  borrarCarga: (cargaId) => json(`/cargas/${cargaId}`, { method: 'DELETE' }),
+  traslados: (jornadaId) => json(`/jornadas/${jornadaId}/traslados`),
 
   planillas: (jornadaId) => json(`/jornadas/${jornadaId}/planillas`),
   crearPlanilla: (jornadaId, datos) => json(`/jornadas/${jornadaId}/planillas`, { method: 'POST', body: datos }),
   planilla: (id) => json(`/planillas/${id}`),
+  misPlanillas: () => json('/mis-planillas'),
+  editarEquipo: (id, datos) => json(`/planillas/${id}/equipo`, { method: 'PUT', body: datos }),
   actualizarPlanilla: (id, datos) => json(`/planillas/${id}`, { method: 'PATCH', body: datos }),
   agregarLinea: (planillaId, datos) => json(`/planillas/${planillaId}/lineas`, { method: 'POST', body: datos }),
   actualizarLinea: (id, datos) => json(`/lineas/${id}`, { method: 'PATCH', body: datos }),

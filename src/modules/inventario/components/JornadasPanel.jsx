@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { CalendarDays, Plus, Upload, Lock, Unlock, CheckCircle2, Loader2, FileSpreadsheet } from 'lucide-react';
+import { CalendarDays, Plus, Upload, Lock, Unlock, CheckCircle2, Loader2, FileSpreadsheet, History, Trash2, ChevronDown, ChevronUp } from 'lucide-react';
 import { cuadreApi } from '../services/cuadreApi';
 
 const BODEGAS_POR_DEFECTO = ['00', 'D', 'E', 'Y'];
@@ -109,7 +109,9 @@ export default function JornadasPanel({ jornadas, bodegas, esAdmin, emailUsuario
 
 function TarjetaJornada({ jornada: j, bodegas, esAdmin, activa, onSeleccionar, onCambio, notificar }) {
   const [archivos, setArchivos] = useState({ articulos: null, existencias: null });
+  const [nota, setNota] = useState('');
   const [importando, setImportando] = useState(false);
+  const [verHistorial, setVerHistorial] = useState(false);
   const [resultado, setResultado] = useState(null);
   const nombreBodega = (c) => bodegas.find(b => b.codigo === c)?.nombre || c;
   const abierta = j.estado === 'ABIERTA';
@@ -118,9 +120,13 @@ function TarjetaJornada({ jornada: j, bodegas, esAdmin, activa, onSeleccionar, o
     setImportando(true);
     setResultado(null);
     try {
-      const r = await cuadreApi.importar(j.id, archivos);
+      const r = await cuadreApi.importar(j.id, {
+        ...archivos,
+        nota: nota || (j.total_cargas ? 'Carga adicional' : 'Carga inicial')
+      });
       setResultado(r);
       setArchivos({ articulos: null, existencias: null });
+      setNota('');
       notificar('success', 'Archivos del TNS cargados.');
       await onCambio();
     } catch (err) {
@@ -169,7 +175,7 @@ function TarjetaJornada({ jornada: j, bodegas, esAdmin, activa, onSeleccionar, o
 
       <div className="grid grid-cols-2 gap-2 text-xs">
         <div className="bg-slate-50 rounded-xl p-2">
-          <div className="text-slate-500">Existencias del sistema</div>
+          <div className="text-slate-500">Existencias (última carga)</div>
           <div className="font-black text-slate-900">{j.total_existencias ?? 0} registros</div>
         </div>
         <div className="bg-slate-50 rounded-xl p-2">
@@ -177,11 +183,13 @@ function TarjetaJornada({ jornada: j, bodegas, esAdmin, activa, onSeleccionar, o
           <div className="font-black text-slate-900">{j.total_planillas ?? 0}</div>
         </div>
       </div>
-      {j.existencias_cargadas_en && (
-        <p className="text-[11px] text-slate-500 flex items-center gap-1">
-          <FileSpreadsheet className="w-3.5 h-3.5" /> {j.archivo_existencias} · {new Date(j.existencias_cargadas_en).toLocaleString('es-CO')}
-        </p>
+      {j.total_cargas > 0 && (
+        <button onClick={() => setVerHistorial(v => !v)} className="w-full flex items-center justify-between text-xs font-bold text-slate-600 hover:text-slate-900">
+          <span className="flex items-center gap-1.5"><History className="w-4 h-4" /> Historial de cargas del TNS ({j.total_cargas})</span>
+          {verHistorial ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+        </button>
       )}
+      {verHistorial && <HistorialCargas jornada={j} esAdmin={esAdmin} onCambio={onCambio} notificar={notificar} />}
 
       {esAdmin && abierta && (
         <div className="border-t border-slate-100 pt-3 space-y-2">
@@ -196,7 +204,18 @@ function TarjetaJornada({ jornada: j, bodegas, esAdmin, activa, onSeleccionar, o
             <input type="file" accept=".xlsx,.xls,.csv" onChange={e => setArchivos(a => ({ ...a, existencias: e.target.files?.[0] || null }))}
               className="mt-1 block w-full text-xs file:mr-2 file:px-2 file:py-1 file:rounded-lg file:border-0 file:bg-slate-900 file:text-white" />
           </label>
-          <p className="text-[11px] text-amber-700">Cargar existencias reemplaza la foto del sistema de esta jornada. Exporta los códigos como texto para no perder ceros a la izquierda.</p>
+          <label className="block text-xs">
+            <span className="text-slate-500">Nota de la carga de existencias</span>
+            <input list={`notas-carga-${j.id}`} value={nota} onChange={e => setNota(e.target.value)}
+              placeholder={j.total_cargas ? 'Ej: Después de traslados' : 'Ej: Carga inicial'}
+              className="mt-1 w-full h-9 px-3 rounded-lg border border-slate-300 text-sm" />
+            <datalist id={`notas-carga-${j.id}`}>
+              <option value="Carga inicial" />
+              <option value="Después de traslados" />
+              <option value="Corrección" />
+            </datalist>
+          </label>
+          <p className="text-[11px] text-amber-700">Cada carga de existencias queda en el historial y el cuadre usa la más reciente. Exporta los códigos como texto para no perder ceros a la izquierda.</p>
           <button onClick={importar} disabled={importando || (!archivos.articulos && !archivos.existencias)}
             className="h-9 px-3 rounded-xl bg-slate-900 text-white text-xs font-bold disabled:opacity-40 flex items-center gap-1.5">
             {importando ? <Loader2 className="w-4 h-4 animate-spin" /> : <Upload className="w-4 h-4" />} Cargar archivos
@@ -219,6 +238,66 @@ function TarjetaJornada({ jornada: j, bodegas, esAdmin, activa, onSeleccionar, o
         )}
       </div>
     </div>
+  );
+}
+
+function HistorialCargas({ jornada, esAdmin, onCambio, notificar }) {
+  const [cargas, setCargas] = useState(null);
+  const [borrando, setBorrando] = useState(null);
+  const abierta = jornada.estado === 'ABIERTA';
+
+  const cargar = React.useCallback(async () => {
+    try {
+      setCargas(await cuadreApi.cargas(jornada.id));
+    } catch (err) {
+      notificar('error', err.message);
+    }
+  }, [jornada.id, notificar]);
+
+  React.useEffect(() => { cargar(); }, [cargar, jornada.total_cargas]);
+
+  const borrar = async (c) => {
+    const aviso = c.en_uso
+      ? `¿Borrar la carga #${c.numero} (${c.nota || c.archivo})? Es la que usa el cuadre: pasará a usarse la anterior.`
+      : `¿Borrar la carga #${c.numero} (${c.nota || c.archivo}) del historial?`;
+    if (!window.confirm(aviso)) return;
+    setBorrando(c.id);
+    try {
+      await cuadreApi.borrarCarga(c.id);
+      notificar('success', `Carga #${c.numero} borrada.`);
+      await onCambio();
+      await cargar();
+    } catch (err) {
+      notificar('error', err.message);
+    } finally {
+      setBorrando(null);
+    }
+  };
+
+  if (!cargas) return <div className="text-xs text-slate-500 flex items-center gap-1.5"><Loader2 className="w-3.5 h-3.5 animate-spin" /> Cargando historial...</div>;
+
+  return (
+    <ul className="space-y-1.5">
+      {cargas.map(c => (
+        <li key={c.id} className={`rounded-xl border p-2 text-[11px] flex items-start gap-2 ${c.en_uso ? 'border-emerald-200 bg-emerald-50' : 'border-slate-200 bg-slate-50'}`}>
+          <FileSpreadsheet className={`w-4 h-4 shrink-0 mt-0.5 ${c.en_uso ? 'text-emerald-600' : 'text-slate-400'}`} />
+          <div className="flex-1 min-w-0">
+            <div className="font-bold text-slate-800">
+              #{c.numero} · {c.nota || 'Sin nota'}
+              {c.en_uso && <span className="ml-1.5 px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[10px]">En uso</span>}
+            </div>
+            <div className="text-slate-500 truncate">{c.archivo} · {Number(c.filas).toLocaleString('es-CO')} registros</div>
+            <div className="text-slate-400 truncate">{new Date(c.cargado_en).toLocaleString('es-CO')}{c.cargado_por ? ` · ${c.cargado_por}` : ''}</div>
+          </div>
+          {esAdmin && abierta && (
+            <button onClick={() => borrar(c)} disabled={borrando === c.id} title="Borrar esta carga"
+              className="h-7 w-7 flex items-center justify-center rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50 shrink-0 disabled:opacity-40">
+              {borrando === c.id ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+            </button>
+          )}
+        </li>
+      ))}
+    </ul>
   );
 }
 
