@@ -107,14 +107,28 @@ export async function inicializarTablasCuadre() {
         PRIMARY KEY (jornada_id, bodega_codigo)
       );
 
+      -- Cada importación de existencias del TNS es una carga (historial).
+      -- El cuadre usa siempre la última carga de la jornada.
+      CREATE TABLE IF NOT EXISTS cuadre_cargas (
+        id SERIAL PRIMARY KEY,
+        jornada_id INT NOT NULL REFERENCES cuadre_jornadas(id) ON DELETE CASCADE,
+        archivo TEXT,
+        nota VARCHAR(120),
+        filas INT NOT NULL DEFAULT 0,
+        cargado_por VARCHAR(255),
+        cargado_en TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS idx_cuadre_cargas_jornada ON cuadre_cargas(jornada_id);
+
       CREATE TABLE IF NOT EXISTS cuadre_existencias (
+        carga_id INT NOT NULL REFERENCES cuadre_cargas(id) ON DELETE CASCADE,
         jornada_id INT NOT NULL REFERENCES cuadre_jornadas(id) ON DELETE CASCADE,
         articulo_codigo VARCHAR(60) NOT NULL,
         bodega_codigo VARCHAR(4) NOT NULL,
         cantidad NUMERIC(16,4) NOT NULL,            -- en unidad menor
         unidad_origen VARCHAR(20),
         cantidad_origen NUMERIC(16,4),
-        PRIMARY KEY (jornada_id, articulo_codigo, bodega_codigo)
+        PRIMARY KEY (carga_id, articulo_codigo, bodega_codigo)
       );
 
       CREATE TABLE IF NOT EXISTS cuadre_planillas (
@@ -166,6 +180,36 @@ export async function inicializarTablasCuadre() {
       );
     `);
 
+    // Migración: existencias cargadas antes del historial → una carga por jornada
+    await client.query(`
+      ALTER TABLE cuadre_existencias ADD COLUMN IF NOT EXISTS carga_id INT REFERENCES cuadre_cargas(id) ON DELETE CASCADE;
+
+      INSERT INTO cuadre_cargas (jornada_id, archivo, nota, filas, cargado_por, cargado_en)
+      SELECT e.jornada_id, COALESCE(j.archivo_existencias, '(carga anterior)'), 'Carga previa al historial',
+             COUNT(*), j.creado_por, COALESCE(j.existencias_cargadas_en, j.created_at)
+      FROM cuadre_existencias e
+      JOIN cuadre_jornadas j ON j.id = e.jornada_id
+      WHERE e.carga_id IS NULL
+      GROUP BY e.jornada_id, j.archivo_existencias, j.creado_por, j.existencias_cargadas_en, j.created_at;
+
+      UPDATE cuadre_existencias e
+      SET carga_id = (SELECT MAX(c.id) FROM cuadre_cargas c WHERE c.jornada_id = e.jornada_id)
+      WHERE e.carga_id IS NULL;
+
+      DO $$
+      BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM information_schema.key_column_usage
+          WHERE table_name = 'cuadre_existencias' AND constraint_name = 'cuadre_existencias_pkey' AND column_name = 'carga_id'
+        ) THEN
+          ALTER TABLE cuadre_existencias DROP CONSTRAINT IF EXISTS cuadre_existencias_pkey;
+          ALTER TABLE cuadre_existencias ALTER COLUMN carga_id SET NOT NULL;
+          ALTER TABLE cuadre_existencias ADD PRIMARY KEY (carga_id, articulo_codigo, bodega_codigo);
+        END IF;
+      END $$;
+      CREATE INDEX IF NOT EXISTS idx_cuadre_existencias_jornada ON cuadre_existencias(jornada_id);
+    `);
+
     const valores = BODEGAS_INICIALES.map((_, i) => `($${i * 2 + 1}, $${i * 2 + 2})`).join(', ');
     await client.query(
       `INSERT INTO cuadre_bodegas (codigo, nombre) VALUES ${valores} ON CONFLICT (codigo) DO NOTHING`,
@@ -214,7 +258,9 @@ export function listarJornadas() {
     const { rows } = await c.query(`
       SELECT j.*,
              COALESCE(ARRAY_AGG(jb.bodega_codigo ORDER BY jb.bodega_codigo) FILTER (WHERE jb.bodega_codigo IS NOT NULL), '{}') AS bodegas,
-             (SELECT COUNT(*) FROM cuadre_existencias e WHERE e.jornada_id = j.id)::int AS total_existencias,
+             (SELECT COUNT(*) FROM cuadre_existencias e
+               WHERE e.carga_id = (SELECT MAX(id) FROM cuadre_cargas c WHERE c.jornada_id = j.id))::int AS total_existencias,
+             (SELECT COUNT(*) FROM cuadre_cargas c WHERE c.jornada_id = j.id)::int AS total_cargas,
              (SELECT COUNT(*) FROM cuadre_planillas p WHERE p.jornada_id = j.id)::int AS total_planillas
       FROM cuadre_jornadas j
       LEFT JOIN cuadre_jornada_bodegas jb ON jb.jornada_id = j.id
@@ -411,7 +457,7 @@ export async function importarArticulos(buffer) {
   return { hoja, columnas, articulos: lista.length };
 }
 
-export async function importarExistencias(jornadaId, buffer, nombreArchivo) {
+export async function importarExistencias(jornadaId, buffer, nombreArchivo, { nota = '', cargadoPor = null } = {}) {
   const { hoja, columnas, filas } = leerFilas(buffer, ALIAS_EXISTENCIAS, ['codigo', 'bodega', 'cantidad']);
 
   return enTransaccion(async (c) => {
@@ -457,16 +503,20 @@ export async function importarExistencias(jornadaId, buffer, nombreArchivo) {
     const lista = [...acumulado.values()];
     if (lista.length === 0) throw new CuadreError(400, 'El archivo de existencias no tiene filas válidas para los artículos cargados.');
 
-    // La foto del sistema se reemplaza completa para la jornada
-    await c.query('DELETE FROM cuadre_existencias WHERE jornada_id = $1', [jornadaId]);
+    // Cada importación queda como una carga nueva (historial); el cuadre usa la última
+    const { rows: cargaRows } = await c.query(`
+      INSERT INTO cuadre_cargas (jornada_id, archivo, nota, filas, cargado_por)
+      VALUES ($1, $2, $3, $4, $5) RETURNING id
+    `, [jornadaId, String(nombreArchivo || '').slice(0, 200), String(nota || '').trim().slice(0, 120) || null, lista.length, cargadoPor]);
+    const cargaId = cargaRows[0].id;
     const LOTE = 2000;
     for (let i = 0; i < lista.length; i += LOTE) {
       const lote = lista.slice(i, i + LOTE);
       await c.query(`
-        INSERT INTO cuadre_existencias (jornada_id, articulo_codigo, bodega_codigo, cantidad, unidad_origen, cantidad_origen)
-        SELECT $1, * FROM UNNEST($2::varchar[], $3::varchar[], $4::numeric[], $5::varchar[], $6::numeric[])
+        INSERT INTO cuadre_existencias (carga_id, jornada_id, articulo_codigo, bodega_codigo, cantidad, unidad_origen, cantidad_origen)
+        SELECT $1, $2, * FROM UNNEST($3::varchar[], $4::varchar[], $5::numeric[], $6::varchar[], $7::numeric[])
       `, [
-        jornadaId, lote.map(e => e.codigo), lote.map(e => e.bodega), lote.map(e => e.cantidad),
+        cargaId, jornadaId, lote.map(e => e.codigo), lote.map(e => e.bodega), lote.map(e => e.cantidad),
         lote.map(e => e.unidad.slice(0, 20)), lote.map(e => e.cantidad_origen)
       ]);
     }
@@ -477,6 +527,7 @@ export async function importarExistencias(jornadaId, buffer, nombreArchivo) {
 
     return {
       hoja, columnas,
+      carga_id: cargaId,
       existencias: lista.length,
       filas_invalidas: filasInvalidas,
       codigos_sin_articulo: sinArticulo.size,
@@ -487,16 +538,112 @@ export async function importarExistencias(jornadaId, buffer, nombreArchivo) {
 }
 
 // ────────────────────────────────────────────────────────────────────────────
-// PLANILLAS DE CONTEO / RECONTEO
+// HISTORIAL DE CARGAS DEL TNS
 // ────────────────────────────────────────────────────────────────────────────
+export function listarCargas(jornadaId) {
+  return conCliente(async (c) => {
+    const { rows } = await c.query(`
+      SELECT c.*, ROW_NUMBER() OVER (ORDER BY c.id)::int AS numero,
+             (c.id = MAX(c.id) OVER ()) AS en_uso
+      FROM cuadre_cargas c
+      WHERE c.jornada_id = $1
+      ORDER BY c.id DESC
+    `, [jornadaId]);
+    return rows;
+  });
+}
+
+export function eliminarCarga(cargaId) {
+  return enTransaccion(async (c) => {
+    const { rows } = await c.query('SELECT * FROM cuadre_cargas WHERE id = $1', [cargaId]);
+    if (rows.length === 0) throw new CuadreError(404, 'Carga no encontrada.');
+    await exigirJornadaAbierta(c, rows[0].jornada_id);
+    await c.query('DELETE FROM cuadre_cargas WHERE id = $1', [cargaId]);
+    return { id: cargaId, jornada_id: rows[0].jornada_id };
+  });
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// PLANILLAS DE CONTEO / RECONTEO
+// El admin crea la planilla y asigna uno o varios DIGITADORES (cuentas Google
+// autorizadas): solo ellos (y los admins) ven y llenan la planilla.
+// Contador y auditor son nombres informativos (no entran a la app).
+// ────────────────────────────────────────────────────────────────────────────
+export const ROL_DIGITADOR = 'Digitador';
+const ROLES_INFORMATIVOS = ['Contador', 'Auditor'];
+const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+const SQL_EQUIPO = `COALESCE((SELECT JSON_AGG(JSON_BUILD_OBJECT('nombre', e.nombre, 'email', e.email, 'rol', e.rol) ORDER BY e.id)
+                       FROM cuadre_planilla_equipo e WHERE e.planilla_id = p.id), '[]') AS equipo`;
+
+function normalizarDigitadores(digitadores) {
+  const lista = [...new Set((Array.isArray(digitadores) ? digitadores : [])
+    .map(d => String(typeof d === 'string' ? d : d?.email || '').trim().toLowerCase())
+    .filter(Boolean))];
+  const invalidos = lista.filter(e => !EMAIL_REGEX.test(e));
+  if (invalidos.length) throw new CuadreError(400, `Correos de digitador inválidos: ${invalidos.join(', ')}`);
+  return lista;
+}
+
+/** Digitadores (con correo) + nombres informativos (contador / auditor). */
+function armarEquipo({ digitadores, equipo }, exigirDigitador) {
+  const correos = normalizarDigitadores(digitadores);
+  if (exigirDigitador && correos.length === 0) throw new CuadreError(400, 'Asigna al menos un digitador a la planilla.');
+  const nombres = (Array.isArray(equipo) ? equipo : [])
+    .map(e => ({
+      nombre: String(e?.nombre || '').trim().slice(0, 120),
+      rol: ROLES_INFORMATIVOS.includes(e?.rol) ? e.rol : 'Contador'
+    }))
+    .filter(e => e.nombre);
+  return [
+    ...correos.map(email => ({ nombre: email, email, rol: ROL_DIGITADOR })),
+    ...nombres.map(n => ({ ...n, email: null }))
+  ];
+}
+
+async function guardarEquipo(c, planillaId, miembros) {
+  await c.query('DELETE FROM cuadre_planilla_equipo WHERE planilla_id = $1', [planillaId]);
+  for (const m of miembros) {
+    await c.query('INSERT INTO cuadre_planilla_equipo (planilla_id, nombre, email, rol) VALUES ($1, $2, $3, $4)',
+      [planillaId, m.nombre, m.email, m.rol]);
+  }
+}
+
+export function esDigitadorDe(planilla, email) {
+  const e = String(email || '').toLowerCase();
+  return Boolean(e) && (planilla.equipo || []).some(m => m.rol === ROL_DIGITADOR && String(m.email || '').toLowerCase() === e);
+}
+
+export function puedeVerPlanilla(planilla, usuario) {
+  return usuario.esAdmin || esDigitadorDe(planilla, usuario.email);
+}
+
+/** Planillas asignadas al digitador (en jornadas abiertas). */
+export function misPlanillas(usuario) {
+  return conCliente(async (c) => {
+    const { rows } = await c.query(`
+      SELECT p.*, b.nombre AS bodega_nombre, j.nombre AS jornada_nombre,
+             (SELECT COUNT(*) FROM cuadre_lineas l WHERE l.planilla_id = p.id)::int AS total_lineas,
+             (SELECT COUNT(*) FROM cuadre_reconteo_items r WHERE r.planilla_id = p.id)::int AS total_items_reconteo,
+             ${SQL_EQUIPO}
+      FROM cuadre_planillas p
+      JOIN cuadre_bodegas b ON b.codigo = p.bodega_codigo
+      JOIN cuadre_jornadas j ON j.id = p.jornada_id
+      WHERE j.estado = 'ABIERTA'
+        AND EXISTS (SELECT 1 FROM cuadre_planilla_equipo e
+                    WHERE e.planilla_id = p.id AND e.rol = $2 AND LOWER(e.email) = $1)
+      ORDER BY p.created_at DESC
+    `, [String(usuario.email || '').toLowerCase(), ROL_DIGITADOR]);
+    return rows;
+  });
+}
 export function listarPlanillas(jornadaId) {
   return conCliente(async (c) => {
     const { rows } = await c.query(`
       SELECT p.*, b.nombre AS bodega_nombre,
              (SELECT COUNT(*) FROM cuadre_lineas l WHERE l.planilla_id = p.id)::int AS total_lineas,
              (SELECT COUNT(*) FROM cuadre_reconteo_items r WHERE r.planilla_id = p.id)::int AS total_items_reconteo,
-             COALESCE((SELECT JSON_AGG(JSON_BUILD_OBJECT('nombre', e.nombre, 'email', e.email, 'rol', e.rol) ORDER BY e.id)
-                       FROM cuadre_planilla_equipo e WHERE e.planilla_id = p.id), '[]') AS equipo
+             ${SQL_EQUIPO}
       FROM cuadre_planillas p
       JOIN cuadre_bodegas b ON b.codigo = p.bodega_codigo
       WHERE p.jornada_id = $1
@@ -506,17 +653,7 @@ export function listarPlanillas(jornadaId) {
   });
 }
 
-function normalizarEquipo(equipo) {
-  return (Array.isArray(equipo) ? equipo : [])
-    .map(e => ({
-      nombre: String(e?.nombre || '').trim().slice(0, 120),
-      email: String(e?.email || '').trim().toLowerCase().slice(0, 255) || null,
-      rol: (String(e?.rol || '').trim() || 'Contador').slice(0, 30)
-    }))
-    .filter(e => e.nombre);
-}
-
-export function crearPlanilla(jornadaId, { bodega, ubicacion, equipo }, usuario) {
+export function crearPlanilla(jornadaId, { bodega, ubicacion, digitadores, equipo }, usuario) {
   return enTransaccion(async (c) => {
     const j = await exigirJornadaAbierta(c, jornadaId);
     const bod = textoBodega(bodega);
@@ -525,16 +662,18 @@ export function crearPlanilla(jornadaId, { bodega, ubicacion, equipo }, usuario)
       INSERT INTO cuadre_planillas (jornada_id, tipo, bodega_codigo, ubicacion, lider_email, creado_por)
       VALUES ($1, 'CONTEO', $2, $3, $4, $4) RETURNING id
     `, [jornadaId, bod, String(ubicacion || '').trim().slice(0, 80), usuario.email]);
-    const id = rows[0].id;
-    const miembros = normalizarEquipo(equipo);
-    if (!miembros.some(m => m.email === usuario.email)) {
-      miembros.unshift({ nombre: usuario.nombre || usuario.email, email: usuario.email, rol: 'Líder' });
-    }
-    for (const m of miembros) {
-      await c.query('INSERT INTO cuadre_planilla_equipo (planilla_id, nombre, email, rol) VALUES ($1, $2, $3, $4)',
-        [id, m.nombre, m.email, m.rol]);
-    }
-    return obtenerPlanilla(id, c);
+    await guardarEquipo(c, rows[0].id, armarEquipo({ digitadores, equipo }, true));
+    return obtenerPlanilla(rows[0].id, c);
+  });
+}
+
+/** El admin cambia los digitadores asignados y los nombres informativos. */
+export function actualizarEquipo(planillaId, { digitadores, equipo }) {
+  return enTransaccion(async (c) => {
+    const p = await obtenerPlanilla(planillaId, c);
+    if (p.jornada_estado !== 'ABIERTA') throw new CuadreError(409, 'La jornada está cerrada: no admite cambios.');
+    await guardarEquipo(c, planillaId, armarEquipo({ digitadores, equipo }, true));
+    return obtenerPlanilla(planillaId, c);
   });
 }
 
@@ -542,8 +681,9 @@ export async function obtenerPlanilla(id, client = null) {
   const consulta = async (c) => {
     const { rows } = await c.query(`
       SELECT p.*, b.nombre AS bodega_nombre, j.estado AS jornada_estado, j.nombre AS jornada_nombre,
-             COALESCE((SELECT JSON_AGG(JSON_BUILD_OBJECT('nombre', e.nombre, 'email', e.email, 'rol', e.rol) ORDER BY e.id)
-                       FROM cuadre_planilla_equipo e WHERE e.planilla_id = p.id), '[]') AS equipo
+             (SELECT ARRAY_AGG(jb.bodega_codigo ORDER BY jb.bodega_codigo) FROM cuadre_jornada_bodegas jb
+               WHERE jb.jornada_id = p.jornada_id) AS jornada_bodegas,
+             ${SQL_EQUIPO}
       FROM cuadre_planillas p
       JOIN cuadre_bodegas b ON b.codigo = p.bodega_codigo
       JOIN cuadre_jornadas j ON j.id = p.jornada_id
@@ -579,16 +719,25 @@ export async function obtenerPlanilla(id, client = null) {
   return client ? consulta(client) : conCliente(consulta);
 }
 
-function puedeGestionarPlanilla(planilla, usuario) {
-  return usuario.esAdmin || planilla.lider_email === usuario.email || planilla.creado_por === usuario.email;
+/** Planilla con control de acceso: admin o digitador asignado. */
+export async function obtenerPlanillaPara(id, usuario) {
+  const p = await obtenerPlanilla(id);
+  if (!puedeVerPlanilla(p, usuario)) throw new CuadreError(403, 'Esta planilla no está asignada a tu cuenta.');
+  return p;
 }
 
 export function actualizarPlanilla(id, { estado }, usuario) {
   return enTransaccion(async (c) => {
     const p = await obtenerPlanilla(id, c);
     if (p.jornada_estado !== 'ABIERTA') throw new CuadreError(409, 'La jornada está cerrada.');
-    if (!puedeGestionarPlanilla(p, usuario)) throw new CuadreError(403, 'Solo el líder de la planilla o un administrador puede cerrarla o reabrirla.');
     if (!['ABIERTA', 'CERRADA'].includes(estado)) throw new CuadreError(400, 'Estado inválido.');
+    // El digitador puede cerrar su planilla; reabrirla es solo del admin
+    const permitido = usuario.esAdmin || (estado === 'CERRADA' && esDigitadorDe(p, usuario.email));
+    if (!permitido) {
+      throw new CuadreError(403, estado === 'CERRADA'
+        ? 'Solo los digitadores asignados o un administrador pueden cerrar la planilla.'
+        : 'Solo un administrador puede reabrir la planilla.');
+    }
     await c.query(
       `UPDATE cuadre_planillas SET estado = $1::text, cerrada_en = CASE WHEN $1::text = 'CERRADA' THEN NOW() ELSE NULL END WHERE id = $2`,
       [estado, id]
@@ -600,7 +749,7 @@ export function actualizarPlanilla(id, { estado }, usuario) {
 async function planillaEditable(c, planillaId) {
   const p = await obtenerPlanilla(planillaId, c);
   if (p.jornada_estado !== 'ABIERTA') throw new CuadreError(409, 'La jornada está cerrada: no admite cambios.');
-  if (p.estado !== 'ABIERTA') throw new CuadreError(409, 'La planilla está cerrada: pide al líder que la reabra.');
+  if (p.estado !== 'ABIERTA') throw new CuadreError(409, 'La planilla está cerrada: pide a un administrador que la reabra.');
   return p;
 }
 
@@ -633,6 +782,7 @@ async function prepararLinea(c, planilla, { articulo_codigo, bodega, unidad_tipo
 export function agregarLinea(planillaId, datos, usuario) {
   return enTransaccion(async (c) => {
     const p = await planillaEditable(c, planillaId);
+    if (!puedeVerPlanilla(p, usuario)) throw new CuadreError(403, 'Esta planilla no está asignada a tu cuenta.');
     const l = await prepararLinea(c, p, datos);
     const { rows } = await c.query(`
       INSERT INTO cuadre_lineas (planilla_id, articulo_codigo, bodega_codigo, unidad_tipo, unidad, cantidad, cantidad_menor, contado_por)
@@ -647,8 +797,8 @@ async function obtenerLineaConPermiso(c, lineaId, usuario) {
   if (rows.length === 0) throw new CuadreError(404, 'Línea no encontrada.');
   const linea = rows[0];
   const p = await planillaEditable(c, linea.planilla_id);
-  if (!(usuario.esAdmin || linea.contado_por === usuario.email || puedeGestionarPlanilla(p, usuario))) {
-    throw new CuadreError(403, 'Solo quien registró la línea, el líder o un administrador puede modificarla.');
+  if (!puedeVerPlanilla(p, usuario)) {
+    throw new CuadreError(403, 'Solo los digitadores de la planilla o un administrador pueden modificarla.');
   }
   return { linea, planilla: p };
 }
@@ -693,7 +843,8 @@ async function calcularFilasCuadre(c, jornadaId) {
     sis AS (
       SELECT articulo_codigo AS a, bodega_codigo AS b, cantidad
       FROM cuadre_existencias
-      WHERE jornada_id = $1 AND bodega_codigo IN (SELECT bodega_codigo FROM bods)
+      WHERE carga_id = (SELECT MAX(id) FROM cuadre_cargas WHERE jornada_id = $1)
+        AND bodega_codigo IN (SELECT bodega_codigo FROM bods)
     ),
     lin AS (
       SELECT l.articulo_codigo AS a, l.bodega_codigo AS b, p.tipo,
@@ -831,7 +982,7 @@ export function obtenerCuadre(jornadaId, { bodega, filtro = 'todos', q = '', lim
 // ────────────────────────────────────────────────────────────────────────────
 // RECONTEO: genera una planilla RECONTEO con los artículos seleccionados
 // ────────────────────────────────────────────────────────────────────────────
-export function crearReconteo(jornadaId, { bodega, ubicacion, items }, usuario) {
+export function crearReconteo(jornadaId, { bodega, ubicacion, items, digitadores }, usuario) {
   return enTransaccion(async (c) => {
     const j = await exigirJornadaAbierta(c, jornadaId);
     const lista = (Array.isArray(items) ? items : [])
@@ -852,8 +1003,7 @@ export function crearReconteo(jornadaId, { bodega, ubicacion, items }, usuario) 
       VALUES ($1, 'RECONTEO', $2, $3, $4, $4) RETURNING id
     `, [jornadaId, bodPlanilla, String(ubicacion || 'Reconteo de diferencias').trim().slice(0, 80), usuario.email]);
     const id = rows[0].id;
-    await c.query('INSERT INTO cuadre_planilla_equipo (planilla_id, nombre, email, rol) VALUES ($1, $2, $3, $4)',
-      [id, usuario.nombre || usuario.email, usuario.email, 'Líder']);
+    await guardarEquipo(c, id, armarEquipo({ digitadores }, false));
 
     const vistos = new Set();
     for (const i of lista) {
@@ -867,6 +1017,72 @@ export function crearReconteo(jornadaId, { bodega, ubicacion, items }, usuario) 
       `, [id, i.codigo, i.bodega, f ? f.sistema : null, f ? f.conteo : null]);
     }
     return obtenerPlanilla(id, c);
+  });
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// TRASLADOS ENTRE BODEGAS
+// Un artículo que sobra en una bodega y falta en otra probablemente está mal
+// ubicado: se sugiere trasladar en el TNS desde la bodega donde falta (el
+// sistema tiene de más) hacia la bodega donde sobra (hay más físico).
+// Solo se usan artículos contados; cantidades en unidad menor.
+// ────────────────────────────────────────────────────────────────────────────
+function sugerirTraslados(filas) {
+  const porArticulo = new Map();
+  for (const f of filas) {
+    if (f.diferencia === null || f.diferencia === 0) continue;
+    if (!porArticulo.has(f.articulo_codigo)) porArticulo.set(f.articulo_codigo, []);
+    porArticulo.get(f.articulo_codigo).push(f);
+  }
+
+  const articulos = [];
+  const traslados = [];
+  for (const [codigo, lista] of porArticulo) {
+    const sobrantes = lista.filter(f => f.diferencia > 0).map(f => ({ bodega: f.bodega_codigo, resto: f.diferencia }))
+      .sort((a, b) => b.resto - a.resto);
+    const faltantes = lista.filter(f => f.diferencia < 0).map(f => ({ bodega: f.bodega_codigo, resto: -f.diferencia }))
+      .sort((a, b) => b.resto - a.resto);
+    if (sobrantes.length === 0 || faltantes.length === 0) continue;
+
+    const { descripcion, unidad } = lista[0];
+    const propios = [];
+    for (const fal of faltantes) {
+      for (const sob of sobrantes) {
+        if (fal.resto <= 0) break;
+        if (sob.resto <= 0) continue;
+        const cantidad = redondear(Math.min(fal.resto, sob.resto));
+        fal.resto = redondear(fal.resto - cantidad);
+        sob.resto = redondear(sob.resto - cantidad);
+        propios.push({ articulo_codigo: codigo, descripcion, unidad, desde_bodega: fal.bodega, hacia_bodega: sob.bodega, cantidad });
+      }
+    }
+    traslados.push(...propios);
+    const neto = redondear(lista.reduce((s, f) => s + f.diferencia, 0));
+    articulos.push({
+      articulo_codigo: codigo, descripcion, unidad, neto,
+      unidades_a_trasladar: redondear(propios.reduce((s, t) => s + t.cantidad, 0)),
+      bodegas: lista.map(f => ({ bodega_codigo: f.bodega_codigo, sistema: f.sistema, final: f.final, diferencia: f.diferencia }))
+        .sort((a, b) => a.bodega_codigo.localeCompare(b.bodega_codigo))
+    });
+  }
+  articulos.sort((a, b) => b.unidades_a_trasladar - a.unidades_a_trasladar);
+  traslados.sort((a, b) => a.desde_bodega.localeCompare(b.desde_bodega) || a.hacia_bodega.localeCompare(b.hacia_bodega) || a.articulo_codigo.localeCompare(b.articulo_codigo));
+  return {
+    resumen: {
+      articulos: articulos.length,
+      traslados: traslados.length,
+      unidades: redondear(traslados.reduce((s, t) => s + t.cantidad, 0))
+    },
+    articulos,
+    traslados
+  };
+}
+
+export function obtenerTraslados(jornadaId) {
+  return conCliente(async (c) => {
+    const jornada = await obtenerJornada(jornadaId, c);
+    const filas = await calcularFilasCuadre(c, jornadaId);
+    return { jornada, ...sugerirTraslados(filas) };
   });
 }
 

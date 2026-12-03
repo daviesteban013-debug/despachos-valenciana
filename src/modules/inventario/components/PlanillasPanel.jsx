@@ -1,15 +1,18 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { Plus, Trash2, Loader2, ClipboardList, RotateCcw, ChevronRight, Lock } from 'lucide-react';
+import { Plus, Loader2, ClipboardList, RotateCcw, ChevronRight, Lock } from 'lucide-react';
 import { cuadreApi } from '../services/cuadreApi';
+import EquipoEditor, { resumenEquipo } from './EquipoEditor';
 
-const ROLES = ['Contador', 'Digitador', 'Auditor'];
+const EQUIPO_VACIO = { digitadores: [], nombres: [] };
 
-export default function PlanillasPanel({ jornada, bodegas, usuario, onAbrir, notificar }) {
+/** Planillas de la jornada (vista del administrador). */
+export default function PlanillasPanel({ jornada, bodegas, onAbrir, notificar }) {
   const [planillas, setPlanillas] = useState([]);
   const [cargando, setCargando] = useState(true);
   const [creando, setCreando] = useState(false);
   const [guardando, setGuardando] = useState(false);
-  const [form, setForm] = useState({ bodega: jornada.bodegas[0] || '', ubicacion: '', equipo: [] });
+  const [form, setForm] = useState({ bodega: jornada.bodegas[0] || '', ubicacion: '' });
+  const [equipo, setEquipo] = useState(EQUIPO_VACIO);
   const abierta = jornada.estado === 'ABIERTA';
   const nombreBodega = (c) => bodegas.find(b => b.codigo === c)?.nombre || c;
 
@@ -28,17 +31,20 @@ export default function PlanillasPanel({ jornada, bodegas, usuario, onAbrir, not
 
   const crear = async (e) => {
     e.preventDefault();
+    if (equipo.digitadores.length === 0) { notificar('error', 'Asigna al menos un digitador.'); return; }
     setGuardando(true);
     try {
       const p = await cuadreApi.crearPlanilla(jornada.id, {
         bodega: form.bodega,
         ubicacion: form.ubicacion,
-        equipo: form.equipo.filter(m => m.nombre.trim())
+        digitadores: equipo.digitadores,
+        equipo: equipo.nombres.filter(n => n.nombre.trim())
       });
-      notificar('success', `Planilla #${p.id} creada. Ya puedes registrar artículos.`);
+      notificar('success', `Planilla #${p.id} creada y asignada a ${equipo.digitadores.join(', ')}.`);
       setCreando(false);
-      setForm({ bodega: jornada.bodegas[0] || '', ubicacion: '', equipo: [] });
-      onAbrir(p.id);
+      setForm({ bodega: jornada.bodegas[0] || '', ubicacion: '' });
+      setEquipo(EQUIPO_VACIO);
+      await cargar();
     } catch (err) {
       notificar('error', err.message);
     } finally {
@@ -46,16 +52,12 @@ export default function PlanillasPanel({ jornada, bodegas, usuario, onAbrir, not
     }
   };
 
-  const cambiarMiembro = (i, campo, valor) => setForm(f => ({
-    ...f, equipo: f.equipo.map((m, idx) => (idx === i ? { ...m, [campo]: valor } : m))
-  }));
-
   return (
     <div className="space-y-4">
       <div className="flex items-center justify-between gap-2">
         <div>
           <h2 className="text-lg font-black text-slate-900">Planillas de conteo</h2>
-          <p className="text-xs text-slate-500">Cada equipo abre una planilla por bodega y ubicación y registra lo que cuenta.</p>
+          <p className="text-xs text-slate-500">Crea una planilla por bodega y ubicación y asígnala a sus digitadores.</p>
         </div>
         {abierta && !creando && (
           <button onClick={() => setCreando(true)} className="h-10 px-3 rounded-xl bg-[#E11D24] hover:bg-red-700 text-white text-xs font-bold flex items-center gap-1.5 shrink-0">
@@ -88,33 +90,12 @@ export default function PlanillasPanel({ jornada, bodegas, usuario, onAbrir, not
             </label>
           </div>
 
-          <div className="space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-bold text-slate-600 uppercase">Equipo</span>
-              <button type="button" onClick={() => setForm(f => ({ ...f, equipo: [...f.equipo, { nombre: '', rol: 'Contador' }] }))}
-                className="text-xs font-bold text-[#E11D24] hover:underline">+ Agregar persona</button>
-            </div>
-            <p className="text-[11px] text-slate-500">Tú quedas como líder ({usuario.name || usuario.email}).</p>
-            {form.equipo.map((m, i) => (
-              <div key={i} className="flex gap-2">
-                <input value={m.nombre} onChange={e => cambiarMiembro(i, 'nombre', e.target.value)} placeholder="Nombre"
-                  className="flex-1 h-9 px-3 rounded-lg border border-slate-300 text-sm" />
-                <select value={m.rol} onChange={e => cambiarMiembro(i, 'rol', e.target.value)}
-                  className="h-9 px-2 rounded-lg border border-slate-300 text-sm bg-white">
-                  {ROLES.map(r => <option key={r}>{r}</option>)}
-                </select>
-                <button type="button" onClick={() => setForm(f => ({ ...f, equipo: f.equipo.filter((_, idx) => idx !== i) }))}
-                  className="h-9 w-9 flex items-center justify-center rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50">
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-            ))}
-          </div>
+          <EquipoEditor valor={equipo} onChange={setEquipo} notificar={notificar} />
 
           <div className="flex gap-2 justify-end">
             <button type="button" onClick={() => setCreando(false)} className="h-10 px-4 rounded-xl border border-slate-300 text-xs font-bold text-slate-700">Cancelar</button>
             <button disabled={guardando || !form.bodega} className="h-10 px-4 rounded-xl bg-[#E11D24] text-white text-xs font-bold disabled:opacity-50 flex items-center gap-1.5">
-              {guardando && <Loader2 className="w-4 h-4 animate-spin" />} Crear y empezar a contar
+              {guardando && <Loader2 className="w-4 h-4 animate-spin" />} Crear planilla
             </button>
           </div>
         </form>
@@ -127,29 +108,38 @@ export default function PlanillasPanel({ jornada, bodegas, usuario, onAbrir, not
           No hay planillas en esta jornada todavía.
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-2">
-          {planillas.map(p => (
-            <button key={p.id} onClick={() => onAbrir(p.id)}
-              className="w-full min-w-0 overflow-hidden text-left bg-white border border-slate-200 hover:border-slate-300 hover:shadow-sm rounded-2xl p-3 flex items-center gap-3 transition-all">
-              <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${p.tipo === 'RECONTEO' ? 'bg-amber-50 text-amber-600' : 'bg-slate-100 text-slate-600'}`}>
-                {p.tipo === 'RECONTEO' ? <RotateCcw className="w-5 h-5" /> : <ClipboardList className="w-5 h-5" />}
-              </div>
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center gap-2 flex-wrap">
-                  <span className="font-black text-slate-900 text-sm">#{p.id} · {p.tipo === 'RECONTEO' ? 'Reconteo' : 'Conteo'}</span>
-                  <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-[11px] font-bold text-slate-700">{p.bodega_codigo} · {p.bodega_nombre}</span>
-                  {p.estado === 'CERRADA' && <span className="px-1.5 py-0.5 rounded-md bg-slate-200 text-[11px] font-bold text-slate-600">Cerrada</span>}
-                </div>
-                <p className="text-xs text-slate-500 truncate">
-                  {p.ubicacion || 'Sin ubicación'} · Líder {p.lider_email} · {p.total_lineas} artículos registrados
-                  {p.tipo === 'RECONTEO' && ` · ${p.total_items_reconteo} por recontar`}
-                </p>
-              </div>
-              <ChevronRight className="w-5 h-5 text-slate-400 shrink-0" />
-            </button>
-          ))}
-        </div>
+        <ListaPlanillas planillas={planillas} onAbrir={onAbrir} />
       )}
+    </div>
+  );
+}
+
+/** Lista de planillas (la usan el admin y la vista del digitador). */
+export function ListaPlanillas({ planillas, onAbrir, mostrarJornada = false }) {
+  return (
+    <div className="grid grid-cols-1 gap-2">
+      {planillas.map(p => (
+        <button key={p.id} onClick={() => onAbrir(p.id)}
+          className="w-full min-w-0 overflow-hidden text-left bg-white border border-slate-200 hover:border-slate-300 hover:shadow-sm rounded-2xl p-3 flex items-center gap-3 transition-all">
+          <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${p.tipo === 'RECONTEO' ? 'bg-amber-50 text-amber-600' : 'bg-slate-100 text-slate-600'}`}>
+            {p.tipo === 'RECONTEO' ? <RotateCcw className="w-5 h-5" /> : <ClipboardList className="w-5 h-5" />}
+          </div>
+          <div className="flex-1 min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="font-black text-slate-900 text-sm">#{p.id} · {p.tipo === 'RECONTEO' ? 'Reconteo' : 'Conteo'}</span>
+              <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-[11px] font-bold text-slate-700">{p.bodega_codigo} · {p.bodega_nombre}</span>
+              {p.estado === 'CERRADA' && <span className="px-1.5 py-0.5 rounded-md bg-slate-200 text-[11px] font-bold text-slate-600">Cerrada</span>}
+            </div>
+            <p className="text-xs text-slate-500 truncate">
+              {mostrarJornada && p.jornada_nombre ? `${p.jornada_nombre} · ` : ''}
+              {p.ubicacion || 'Sin ubicación'} · {p.total_lineas} artículos
+              {p.tipo === 'RECONTEO' && ` · ${p.total_items_reconteo} por recontar`}
+            </p>
+            <p className="text-[11px] text-slate-400 truncate">{resumenEquipo(p.equipo)}</p>
+          </div>
+          <ChevronRight className="w-5 h-5 text-slate-400 shrink-0" />
+        </button>
+      ))}
     </div>
   );
 }

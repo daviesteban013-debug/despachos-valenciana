@@ -3,7 +3,7 @@ import { ROLES_USUARIO, recargarUsuariosAutorizados } from '../middlewares/wmsAu
 
 // ============================================================================
 // Gestión de usuarios autorizados (tabla usuarios_autorizados).
-// Quién puede entrar a la app y con qué rol: CONTADOR o ADMIN.
+// Quién puede entrar a la app y con qué rol: DIGITADOR o ADMIN.
 // ============================================================================
 
 export class UsuariosError extends Error {
@@ -22,8 +22,9 @@ export function normalizarEmail(email) {
 }
 
 function validarRol(rol) {
-  const r = String(rol || '').trim().toUpperCase();
-  if (!ROLES_USUARIO.includes(r)) throw new UsuariosError(400, 'El rol debe ser CONTADOR o ADMIN.');
+  let r = String(rol || '').trim().toUpperCase();
+  if (r === 'CONTADOR') r = 'DIGITADOR'; // nombre anterior del rol
+  if (!ROLES_USUARIO.includes(r)) throw new UsuariosError(400, 'El rol debe ser DIGITADOR o ADMIN.');
   return r;
 }
 
@@ -51,7 +52,7 @@ export function listarUsuarios() {
 /** Agrega un correo o, si ya existe, actualiza su rol. */
 export async function guardarUsuario({ email, rol }, quien) {
   const e = normalizarEmail(email);
-  const r = validarRol(rol || 'CONTADOR');
+  const r = validarRol(rol || 'DIGITADOR');
   if (e === quien) throw new UsuariosError(400, 'No puedes cambiar tu propio acceso.');
   const fila = await conCliente(async (c) => {
     const { rows } = await c.query(`

@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { Loader2, Download, RotateCcw, Search, RefreshCw } from 'lucide-react';
 import { cuadreApi, formatoCantidad } from '../services/cuadreApi';
+import EquipoEditor from './EquipoEditor';
 
 const FILTROS = [
   { id: 'diferencias', etiqueta: 'Con diferencia' },
@@ -32,6 +33,7 @@ export default function CuadrePanel({ jornada, bodegas, esAdmin, onAbrirPlanilla
   const [cargando, setCargando] = useState(true);
   const [seleccion, setSeleccion] = useState(new Map());
   const [generando, setGenerando] = useState(false);
+  const [formReconteo, setFormReconteo] = useState(null); // { ubicacion, equipo: { digitadores, nombres } }
   const [exportando, setExportando] = useState(false);
 
   const nombreBodega = (c) => bodegas.find(b => b.codigo === c)?.nombre || c;
@@ -73,19 +75,17 @@ export default function CuadrePanel({ jornada, bodegas, esAdmin, onAbrirPlanilla
   const generarReconteo = async () => {
     const items = [...seleccion.values()];
     const bods = [...new Set(items.map(i => i.bodega_codigo))];
-    const ubicacion = window.prompt(
-      `Se creará una planilla de RECONTEO con ${items.length} artículo(s).\nUbicación o nombre de la planilla:`,
-      'Reconteo de diferencias'
-    );
-    if (ubicacion === null) return;
+    if (formReconteo.equipo.digitadores.length === 0) { notificar('error', 'Asigna al menos un digitador al reconteo.'); return; }
     setGenerando(true);
     try {
       const p = await cuadreApi.crearReconteo(jornada.id, {
         bodega: bods.length === 1 ? bods[0] : (bodega || bods[0]),
-        ubicacion,
+        ubicacion: formReconteo.ubicacion,
+        digitadores: formReconteo.equipo.digitadores,
         items: items.map(i => ({ articulo_codigo: i.articulo_codigo, bodega_codigo: i.bodega_codigo }))
       });
       setSeleccion(new Map());
+      setFormReconteo(null);
       notificar('success', `Planilla de reconteo #${p.id} creada.`);
       onAbrirPlanilla(p.id);
     } catch (err) {
@@ -208,8 +208,28 @@ export default function CuadrePanel({ jornada, bodegas, esAdmin, onAbrirPlanilla
           <span className="text-xs font-bold text-amber-900">{seleccion.size} artículo(s) seleccionados para recontar</span>
           <div className="flex gap-2">
             <button onClick={() => setSeleccion(new Map())} className="h-9 px-3 rounded-lg border border-amber-300 text-xs font-bold text-amber-900">Quitar selección</button>
-            <button onClick={generarReconteo} disabled={generando} className="h-9 px-3 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-50">
-              {generando ? <Loader2 className="w-4 h-4 animate-spin" /> : <RotateCcw className="w-4 h-4" />} Generar reconteo
+            {!formReconteo && (
+              <button onClick={() => setFormReconteo({ ubicacion: 'Reconteo de diferencias', equipo: { digitadores: [], nombres: [] } })}
+                className="h-9 px-3 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold flex items-center gap-1.5">
+                <RotateCcw className="w-4 h-4" /> Generar reconteo
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+      {formReconteo && seleccion.size > 0 && (
+        <div className="bg-white border border-amber-300 rounded-2xl p-4 space-y-3 shadow-sm">
+          <p className="text-sm font-black text-slate-900">Nuevo reconteo con {seleccion.size} artículo(s)</p>
+          <label className="block">
+            <span className="text-xs font-bold text-slate-600 uppercase">Nombre / ubicación</span>
+            <input value={formReconteo.ubicacion} onChange={e => setFormReconteo(f => ({ ...f, ubicacion: e.target.value }))}
+              className="mt-1 w-full h-10 px-3 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#E11D24]" />
+          </label>
+          <EquipoEditor valor={formReconteo.equipo} onChange={equipo => setFormReconteo(f => ({ ...f, equipo }))} soloDigitadores notificar={notificar} />
+          <div className="flex gap-2 justify-end">
+            <button onClick={() => setFormReconteo(null)} className="h-10 px-4 rounded-xl border border-slate-300 text-xs font-bold text-slate-700">Cancelar</button>
+            <button onClick={generarReconteo} disabled={generando} className="h-10 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-white text-xs font-bold flex items-center gap-1.5 disabled:opacity-50">
+              {generando ? <Loader2 className="w-4 h-4 animate-spin" /> : <RotateCcw className="w-4 h-4" />} Crear reconteo
             </button>
           </div>
         </div>

@@ -25,13 +25,13 @@ const hayRestriccion = ALLOWED_DOMAIN || ALLOWED_EMAILS.length > 0;
 // Administradores y usuarios autorizados. Dos fuentes que se suman:
 //   - Variables de entorno: ALLOWED_EMAILS / ALLOWED_EMAIL_DOMAIN (acceso) y ADMIN_EMAILS (admin)
 //   - Tabla usuarios_autorizados en la base, gestionada por los admins desde la app
-//     (pestaña Usuarios del Cuadre de Inventario), con rol CONTADOR o ADMIN.
+//     (pestaña Usuarios del Cuadre de Inventario), con rol DIGITADOR o ADMIN.
 const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || '')
   .split(',')
   .map(e => e.trim().toLowerCase())
   .filter(Boolean);
 
-export const ROLES_USUARIO = ['CONTADOR', 'ADMIN'];
+export const ROLES_USUARIO = ['DIGITADOR', 'ADMIN'];
 
 let usuariosBaseDatos = new Map(); // email → rol
 const REFRESCO_USUARIOS_MS = 60 * 1000;
@@ -64,12 +64,19 @@ export async function inicializarUsuariosAutorizados() {
     await db.query(`
       CREATE TABLE IF NOT EXISTS usuarios_autorizados (
         email VARCHAR(255) PRIMARY KEY,
-        rol VARCHAR(10) NOT NULL DEFAULT 'CONTADOR' CHECK (rol IN ('CONTADOR', 'ADMIN')),
+        rol VARCHAR(10) NOT NULL DEFAULT 'DIGITADOR',
         agregado_por VARCHAR(255),
         agregado_en TIMESTAMPTZ NOT NULL DEFAULT NOW(),
         actualizado_por VARCHAR(255),
         actualizado_en TIMESTAMPTZ
       )
+    `);
+    // El rol CONTADOR pasó a llamarse DIGITADOR (quien registra en la app)
+    await db.query(`
+      ALTER TABLE usuarios_autorizados DROP CONSTRAINT IF EXISTS usuarios_autorizados_rol_check;
+      UPDATE usuarios_autorizados SET rol = 'DIGITADOR' WHERE rol = 'CONTADOR';
+      ALTER TABLE usuarios_autorizados ALTER COLUMN rol SET DEFAULT 'DIGITADOR';
+      ALTER TABLE usuarios_autorizados ADD CONSTRAINT usuarios_autorizados_rol_check CHECK (rol IN ('DIGITADOR', 'ADMIN'));
     `);
     const { rows } = await db.query("SELECT to_regclass('public.usuarios_admin') IS NOT NULL AS existe");
     if (rows[0]?.existe) {

@@ -3,7 +3,7 @@ import { UserPlus, Loader2, Trash2, ShieldCheck, ClipboardList, Lock } from 'luc
 import { usuariosApi } from '../services/cuadreApi';
 
 const ROLES = [
-  { id: 'CONTADOR', etiqueta: 'Contador', detalle: 'Entra a la app y registra conteos en planillas' },
+  { id: 'DIGITADOR', etiqueta: 'Digitador', detalle: 'Entra a la app y registra los conteos de las planillas que el admin le asigne' },
   { id: 'ADMIN', etiqueta: 'Admin', detalle: 'Además crea jornadas, carga el TNS, genera reconteos y gestiona usuarios' }
 ];
 
@@ -13,7 +13,7 @@ export default function UsuariosPanel({ notificar }) {
   const [datos, setDatos] = useState(null);
   const [cargando, setCargando] = useState(true);
   const [email, setEmail] = useState('');
-  const [rol, setRol] = useState('CONTADOR');
+  const [rol, setRol] = useState('DIGITADOR');
   const [guardando, setGuardando] = useState(false);
   const [ocupado, setOcupado] = useState(null); // email en proceso
 
@@ -34,9 +34,9 @@ export default function UsuariosPanel({ notificar }) {
     setGuardando(true);
     try {
       const u = await usuariosApi.agregar(email.trim(), rol);
-      notificar('success', `${u.email} ${u.nuevo ? 'ya puede entrar' : 'quedó actualizado'} como ${u.rol === 'ADMIN' ? 'Admin' : 'Contador'}.`);
+      notificar('success', `${u.email} ${u.nuevo ? 'ya puede entrar' : 'quedó actualizado'} como ${u.rol === 'ADMIN' ? 'Admin' : 'Digitador'}.`);
       setEmail('');
-      setRol('CONTADOR');
+      setRol('DIGITADOR');
       await cargar();
     } catch (err) {
       notificar('error', err.message);
@@ -49,7 +49,7 @@ export default function UsuariosPanel({ notificar }) {
     setOcupado(u.email);
     try {
       await usuariosApi.cambiarRol(u.email, nuevoRol);
-      notificar('success', `${u.email} ahora es ${nuevoRol === 'ADMIN' ? 'Admin' : 'Contador'}.`);
+      notificar('success', `${u.email} ahora es ${nuevoRol === 'ADMIN' ? 'Admin' : 'Digitador'}.`);
       await cargar();
     } catch (err) {
       notificar('error', err.message);

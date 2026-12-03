@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { ArrowLeft, Loader2, Search, Plus, Trash2, Pencil, Lock, Unlock, CheckCircle2, Circle, RotateCcw } from 'lucide-react';
+import { ArrowLeft, Loader2, Search, Plus, Trash2, Pencil, Lock, Unlock, CheckCircle2, Circle, RotateCcw, Users } from 'lucide-react';
 import { cuadreApi, formatoCantidad } from '../services/cuadreApi';
+import EquipoEditor, { separarEquipo, resumenEquipo } from './EquipoEditor';
 
 const aNumero = (v) => Number(String(v ?? '').trim().replace(',', '.'));
 
-export default function CapturaPlanilla({ planillaId, jornada, bodegas, usuario, esAdmin, onVolver, notificar }) {
+export default function CapturaPlanilla({ planillaId, bodegas, usuario, esAdmin, onVolver, notificar }) {
   const [planilla, setPlanilla] = useState(null);
   const [cargando, setCargando] = useState(true);
 
@@ -19,6 +20,8 @@ export default function CapturaPlanilla({ planillaId, jornada, bodegas, usuario,
   const [guardando, setGuardando] = useState(false);
   const refCodigo = useRef(null);
   const refCantidad = useRef(null);
+  const [editandoEquipo, setEditandoEquipo] = useState(null); // { digitadores, nombres } mientras se edita
+  const [guardandoEquipo, setGuardandoEquipo] = useState(false);
 
   const nombreBodega = (c) => bodegas.find(b => b.codigo === c)?.nombre || c;
   const email = String(usuario.email || '').toLowerCase();
@@ -61,7 +64,11 @@ export default function CapturaPlanilla({ planillaId, jornada, bodegas, usuario,
   }
 
   const editable = planilla.estado === 'ABIERTA' && planilla.jornada_estado === 'ABIERTA';
-  const esLider = esAdmin || planilla.lider_email === email || planilla.creado_por === email;
+  const esDigitador = (planilla.equipo || []).some(m => m.rol === 'Digitador' && String(m.email || '').toLowerCase() === email);
+  const puedeRegistrar = esAdmin || esDigitador;
+  const bodegasJornada = planilla.jornada_bodegas || [planilla.bodega_codigo];
+  // Cerrar: admin o digitador. Reabrir: solo admin.
+  const puedeCambiarEstado = planilla.jornada_estado === 'ABIERTA' && (esAdmin || (esDigitador && planilla.estado === 'ABIERTA'));
   const tieneMayor = articulo && articulo.unidad_mayor && articulo.unidad_mayor !== articulo.unidad_menor;
 
   const elegir = (a) => {
@@ -163,6 +170,23 @@ export default function CapturaPlanilla({ planillaId, jornada, bodegas, usuario,
     }
   };
 
+  const guardarEquipo = async () => {
+    if (editandoEquipo.digitadores.length === 0) { notificar('error', 'Asigna al menos un digitador.'); return; }
+    setGuardandoEquipo(true);
+    try {
+      setPlanilla(await cuadreApi.editarEquipo(planilla.id, {
+        digitadores: editandoEquipo.digitadores,
+        equipo: editandoEquipo.nombres.filter(n => n.nombre.trim())
+      }));
+      setEditandoEquipo(null);
+      notificar('success', 'Equipo de la planilla actualizado.');
+    } catch (err) {
+      notificar('error', err.message);
+    } finally {
+      setGuardandoEquipo(false);
+    }
+  };
+
   const recontados = new Set(planilla.lineas.map(l => `${l.articulo_codigo}|${l.bodega_codigo}`));
 
   return (
@@ -181,15 +205,37 @@ export default function CapturaPlanilla({ planillaId, jornada, bodegas, usuario,
             {planilla.estado === 'CERRADA' && <span className="px-2 py-0.5 rounded-lg bg-slate-200 text-xs font-bold text-slate-600">Cerrada</span>}
           </div>
           <p className="text-xs text-slate-500 truncate">
-            {planilla.ubicacion || 'Sin ubicación'} · Equipo: {planilla.equipo.map(m => `${m.nombre} (${m.rol})`).join(', ')}
+            {planilla.jornada_nombre ? `${planilla.jornada_nombre} · ` : ''}{planilla.ubicacion || 'Sin ubicación'}
           </p>
+          <p className="text-[11px] text-slate-400 truncate">{resumenEquipo(planilla.equipo)}</p>
         </div>
-        {esLider && planilla.jornada_estado === 'ABIERTA' && (
-          <button onClick={cambiarEstado} className="h-10 px-3 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 flex items-center gap-1.5 shrink-0">
-            {planilla.estado === 'ABIERTA' ? <><Lock className="w-4 h-4" /> Cerrar</> : <><Unlock className="w-4 h-4" /> Reabrir</>}
-          </button>
-        )}
+        <div className="flex gap-2 shrink-0">
+          {esAdmin && planilla.jornada_estado === 'ABIERTA' && !editandoEquipo && (
+            <button onClick={() => setEditandoEquipo(separarEquipo(planilla.equipo))} title="Editar digitadores y equipo"
+              className="h-10 px-3 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 flex items-center gap-1.5">
+              <Users className="w-4 h-4" /> <span className="hidden sm:inline">Equipo</span>
+            </button>
+          )}
+          {puedeCambiarEstado && (
+            <button onClick={cambiarEstado} className="h-10 px-3 rounded-xl border border-slate-300 bg-white text-xs font-bold text-slate-700 hover:bg-slate-50 flex items-center gap-1.5">
+              {planilla.estado === 'ABIERTA' ? <><Lock className="w-4 h-4" /> Cerrar</> : <><Unlock className="w-4 h-4" /> Reabrir</>}
+            </button>
+          )}
+        </div>
       </div>
+
+      {/* Edición del equipo (solo admin) */}
+      {editandoEquipo && (
+        <div className="bg-white border border-slate-200 rounded-2xl p-4 space-y-3 shadow-sm">
+          <EquipoEditor valor={editandoEquipo} onChange={setEditandoEquipo} notificar={notificar} />
+          <div className="flex gap-2 justify-end">
+            <button onClick={() => setEditandoEquipo(null)} className="h-10 px-4 rounded-xl border border-slate-300 text-xs font-bold text-slate-700">Cancelar</button>
+            <button onClick={guardarEquipo} disabled={guardandoEquipo} className="h-10 px-4 rounded-xl bg-[#E11D24] text-white text-xs font-bold disabled:opacity-50 flex items-center gap-1.5">
+              {guardandoEquipo && <Loader2 className="w-4 h-4 animate-spin" />} Guardar equipo
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Artículos a recontar */}
       {planilla.tipo === 'RECONTEO' && planilla.items_reconteo.length > 0 && (
@@ -216,7 +262,7 @@ export default function CapturaPlanilla({ planillaId, jornada, bodegas, usuario,
       )}
 
       {/* Captura */}
-      {editable ? (
+      {editable && puedeRegistrar ? (
         <form onSubmit={agregar} className="bg-white border border-slate-200 rounded-2xl p-3 sm:p-4 space-y-3 shadow-sm">
           <div className="relative">
             <label className="text-xs font-bold text-slate-600 uppercase">Artículo (código o descripción)</label>
@@ -275,7 +321,7 @@ export default function CapturaPlanilla({ planillaId, jornada, bodegas, usuario,
             <label className="block col-span-1">
               <span className="text-xs font-bold text-slate-600 uppercase">Bodega</span>
               <select value={bodega} onChange={e => setBodega(e.target.value)} className="mt-1 w-full h-12 px-2 rounded-xl border border-slate-300 text-sm bg-white">
-                {jornada.bodegas.map(b => <option key={b} value={b}>{b} · {nombreBodega(b)}</option>)}
+                {bodegasJornada.map(b => <option key={b} value={b}>{b} · {nombreBodega(b)}</option>)}
               </select>
             </label>
             <button disabled={guardando || !articulo} className="col-span-1 h-12 rounded-xl bg-[#E11D24] hover:bg-red-700 text-white text-sm font-black disabled:opacity-40 flex items-center justify-center gap-1.5">
@@ -288,7 +334,7 @@ export default function CapturaPlanilla({ planillaId, jornada, bodegas, usuario,
         </form>
       ) : (
         <div className="bg-slate-100 border border-slate-200 rounded-xl p-3 text-xs text-slate-600 flex items-center gap-2">
-          <Lock className="w-4 h-4" /> {planilla.jornada_estado !== 'ABIERTA' ? 'La jornada está cerrada.' : 'La planilla está cerrada. El líder puede reabrirla para corregir.'}
+          <Lock className="w-4 h-4" /> {planilla.jornada_estado !== 'ABIERTA' ? 'La jornada está cerrada.' : 'La planilla está cerrada. Un administrador puede reabrirla para corregir.'}
         </div>
       )}
 
@@ -314,7 +360,7 @@ export default function CapturaPlanilla({ planillaId, jornada, bodegas, usuario,
               </thead>
               <tbody className="divide-y divide-slate-100">
                 {[...planilla.lineas].reverse().map(l => {
-                  const puede = editable && (esLider || l.contado_por === email);
+                  const puede = editable && puedeRegistrar;
                   return (
                     <tr key={l.id} className="hover:bg-slate-50">
                       <td className="px-3 py-2 text-slate-400 tabular-nums">{l.numero}</td>

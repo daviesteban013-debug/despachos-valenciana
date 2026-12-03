@@ -12,8 +12,13 @@ import {
   importarExistencias,
   listarPlanillas,
   crearPlanilla,
-  obtenerPlanilla,
+  obtenerPlanillaPara,
   actualizarPlanilla,
+  actualizarEquipo,
+  misPlanillas as listarMisPlanillas,
+  listarCargas,
+  eliminarCarga,
+  obtenerTraslados,
   agregarLinea,
   actualizarLinea,
   eliminarLinea,
@@ -68,10 +73,12 @@ export const articulos = manejar(async (req, res) => {
 });
 
 export const jornadas = manejar(async (req, res) => {
+  exigirAdmin(req);
   res.json(await listarJornadas());
 });
 
 export const jornada = manejar(async (req, res) => {
+  exigirAdmin(req);
   res.json(await obtenerJornada(idNumerico(req.params.id)));
 });
 
@@ -98,21 +105,50 @@ export const importar = manejar(async (req, res) => {
   // Los artículos van primero: las existencias se validan contra ellos
   if (archivoArticulos) resultado.articulos = await importarArticulos(archivoArticulos.buffer);
   if (archivoExistencias) {
-    resultado.existencias = await importarExistencias(id, archivoExistencias.buffer, archivoExistencias.originalname);
+    resultado.existencias = await importarExistencias(id, archivoExistencias.buffer, archivoExistencias.originalname, {
+      nota: req.body?.nota,
+      cargadoPor: usuarioDe(req).email
+    });
   }
   res.json(resultado);
 });
 
+// Historial de cargas del TNS (solo admin)
+export const cargas = manejar(async (req, res) => {
+  exigirAdmin(req);
+  res.json(await listarCargas(idNumerico(req.params.id)));
+});
+
+export const borrarCarga = manejar(async (req, res) => {
+  exigirAdmin(req);
+  res.json(await eliminarCarga(idNumerico(req.params.id)));
+});
+
+// Todas las planillas de la jornada: solo admin
 export const planillas = manejar(async (req, res) => {
+  exigirAdmin(req);
   res.json(await listarPlanillas(idNumerico(req.params.id)));
 });
 
+// Planillas asignadas al usuario como digitador
+export const misPlanillas = manejar(async (req, res) => {
+  res.json(await listarMisPlanillas(usuarioDe(req)));
+});
+
+// Crear planilla y asignar digitadores: solo admin
 export const nuevaPlanilla = manejar(async (req, res) => {
+  exigirAdmin(req);
   res.status(201).json(await crearPlanilla(idNumerico(req.params.id), req.body || {}, usuarioDe(req)));
 });
 
 export const planilla = manejar(async (req, res) => {
-  res.json(await obtenerPlanilla(idNumerico(req.params.id)));
+  res.json(await obtenerPlanillaPara(idNumerico(req.params.id), usuarioDe(req)));
+});
+
+// Cambiar digitadores y nombres informativos: solo admin
+export const editarEquipo = manejar(async (req, res) => {
+  exigirAdmin(req);
+  res.json(await actualizarEquipo(idNumerico(req.params.id), req.body || {}));
 });
 
 export const editarPlanilla = manejar(async (req, res) => {
@@ -132,7 +168,14 @@ export const borrarLinea = manejar(async (req, res) => {
 });
 
 export const cuadre = manejar(async (req, res) => {
+  exigirAdmin(req);
   res.json(await obtenerCuadre(idNumerico(req.params.id), req.query));
+});
+
+// Traslados sugeridos entre bodegas (solo admin)
+export const traslados = manejar(async (req, res) => {
+  exigirAdmin(req);
+  res.json(await obtenerTraslados(idNumerico(req.params.id)));
 });
 
 export const nuevoReconteo = manejar(async (req, res) => {
@@ -141,6 +184,7 @@ export const nuevoReconteo = manejar(async (req, res) => {
 });
 
 export const exportar = manejar(async (req, res) => {
+  exigirAdmin(req);
   const { buffer, nombre } = await exportarCuadreExcel(idNumerico(req.params.id));
   res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
   res.setHeader('Content-Disposition', `attachment; filename="${nombre}"`);
