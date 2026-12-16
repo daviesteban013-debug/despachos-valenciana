@@ -1,9 +1,21 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { Plus, Loader2, ClipboardList, RotateCcw, ChevronRight, Lock } from 'lucide-react';
+import { Plus, Loader2, ClipboardList, RotateCcw, ChevronRight, Lock, Trash2 } from 'lucide-react';
 import { cuadreApi } from '../services/cuadreApi';
 import EquipoEditor, { resumenEquipo } from './EquipoEditor';
 
 const EQUIPO_VACIO = { digitadores: [], nombres: [] };
+
+const articulos = (n, hecho) => `${n} artículo${n === 1 ? '' : 's'} ${hecho}${n === 1 ? '' : 's'}`;
+
+/** Qué se va a borrar, con la planilla y los reconteos que salieron de ella. */
+function textoBorrado(p, planillas) {
+  const reconteos = planillas.filter(r => r.conteos?.includes(p.id));
+  return [
+    `Se borrará la planilla #${p.id} · ${p.bodega_codigo} ${p.bodega_nombre} (${p.ubicacion || 'sin ubicación'}) con ${articulos(p.total_lineas, 'contado')}.`,
+    ...reconteos.map(r => `También se borrará el reconteo #${r.id}, que salió de ella, con ${articulos(r.total_lineas, 'recontado')}.`),
+    'Esto no se puede deshacer.'
+  ].join('\n\n');
+}
 
 /** Planillas de la jornada (vista del administrador). */
 export default function PlanillasPanel({ jornada, bodegas, onAbrir, notificar }) {
@@ -11,6 +23,7 @@ export default function PlanillasPanel({ jornada, bodegas, onAbrir, notificar })
   const [cargando, setCargando] = useState(true);
   const [creando, setCreando] = useState(false);
   const [guardando, setGuardando] = useState(false);
+  const [borrando, setBorrando] = useState(null);
   const [form, setForm] = useState({ bodega: jornada.bodegas[0] || '', ubicacion: '' });
   const [equipo, setEquipo] = useState(EQUIPO_VACIO);
   const abierta = jornada.estado === 'ABIERTA';
@@ -49,6 +62,32 @@ export default function PlanillasPanel({ jornada, bodegas, onAbrir, notificar })
       notificar('error', err.message);
     } finally {
       setGuardando(false);
+    }
+  };
+
+  const borrar = async (id) => {
+    setBorrando(id);
+    try {
+      // Se consulta de nuevo antes de confirmar: los digitadores pueden haber seguido contando
+      const actuales = await cuadreApi.planillas(jornada.id);
+      setPlanillas(actuales);
+      const p = actuales.find(x => x.id === id);
+      if (!p) { notificar('error', `La planilla #${id} ya no existe.`); return; }
+      // El servidor también lo impide; aquí se avisa sin pedir una confirmación que no va a servir
+      const compartido = actuales.find(r => r.conteos?.includes(id) && r.conteos.length > 1);
+      if (compartido) {
+        notificar('error', `No se puede borrar la planilla #${id}: el reconteo #${compartido.id} incluye artículos de esta planilla y de otras.`);
+        return;
+      }
+      if (!window.confirm(textoBorrado(p, actuales))) return;
+      const r = await cuadreApi.borrarPlanilla(id);
+      const reconteos = r.reconteos.map(x => `, junto con el reconteo #${x.id}`).join('');
+      notificar('success', `Planilla #${id} borrada (${articulos(r.lineas, 'contado')})${reconteos}.`);
+      await cargar();
+    } catch (err) {
+      notificar('error', err.message);
+    } finally {
+      setBorrando(null);
     }
   };
 
@@ -108,37 +147,48 @@ export default function PlanillasPanel({ jornada, bodegas, onAbrir, notificar })
           No hay planillas en esta jornada todavía.
         </div>
       ) : (
-        <ListaPlanillas planillas={planillas} onAbrir={onAbrir} />
+        <ListaPlanillas planillas={planillas} onAbrir={onAbrir} onBorrar={abierta ? borrar : undefined} borrando={borrando} />
       )}
     </div>
   );
 }
 
-/** Lista de planillas (la usan el admin y la vista del digitador). */
-export function ListaPlanillas({ planillas, onAbrir, mostrarJornada = false }) {
+/**
+ * Lista de planillas (la usan el admin y la vista del digitador). La papelera solo sale si llega
+ * `onBorrar`, y solo en los conteos: un reconteo se borra junto con su conteo.
+ */
+export function ListaPlanillas({ planillas, onAbrir, onBorrar, borrando = null, mostrarJornada = false }) {
   return (
     <div className="grid grid-cols-1 gap-2">
       {planillas.map(p => (
-        <button key={p.id} onClick={() => onAbrir(p.id)}
-          className="w-full min-w-0 overflow-hidden text-left bg-white border border-slate-200 hover:border-slate-300 hover:shadow-sm rounded-2xl p-3 flex items-center gap-3 transition-all">
-          <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${p.tipo === 'RECONTEO' ? 'bg-amber-50 text-amber-600' : 'bg-slate-100 text-slate-600'}`}>
-            {p.tipo === 'RECONTEO' ? <RotateCcw className="w-5 h-5" /> : <ClipboardList className="w-5 h-5" />}
-          </div>
-          <div className="flex-1 min-w-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="font-black text-slate-900 text-sm">#{p.id} · {p.tipo === 'RECONTEO' ? 'Reconteo' : 'Conteo'}</span>
-              <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-[11px] font-bold text-slate-700">{p.bodega_codigo} · {p.bodega_nombre}</span>
-              {p.estado === 'CERRADA' && <span className="px-1.5 py-0.5 rounded-md bg-slate-200 text-[11px] font-bold text-slate-600">Cerrada</span>}
+        <div key={p.id}
+          className="w-full min-w-0 overflow-hidden bg-white border border-slate-200 hover:border-slate-300 hover:shadow-sm rounded-2xl flex items-center transition-all">
+          <button onClick={() => onAbrir(p.id)} className="flex-1 min-w-0 text-left p-3 flex items-center gap-3">
+            <div className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${p.tipo === 'RECONTEO' ? 'bg-amber-50 text-amber-600' : 'bg-slate-100 text-slate-600'}`}>
+              {p.tipo === 'RECONTEO' ? <RotateCcw className="w-5 h-5" /> : <ClipboardList className="w-5 h-5" />}
             </div>
-            <p className="text-xs text-slate-500 truncate">
-              {mostrarJornada && p.jornada_nombre ? `${p.jornada_nombre} · ` : ''}
-              {p.ubicacion || 'Sin ubicación'} · {p.total_lineas} artículos
-              {p.tipo === 'RECONTEO' && ` · ${p.total_items_reconteo} por recontar`}
-            </p>
-            <p className="text-[11px] text-slate-400 truncate">{resumenEquipo(p.equipo)}</p>
-          </div>
-          <ChevronRight className="w-5 h-5 text-slate-400 shrink-0" />
-        </button>
+            <div className="flex-1 min-w-0">
+              <div className="flex items-center gap-2 flex-wrap">
+                <span className="font-black text-slate-900 text-sm">#{p.id} · {p.tipo === 'RECONTEO' ? 'Reconteo' : 'Conteo'}</span>
+                <span className="px-1.5 py-0.5 rounded-md bg-slate-100 text-[11px] font-bold text-slate-700">{p.bodega_codigo} · {p.bodega_nombre}</span>
+                {p.estado === 'CERRADA' && <span className="px-1.5 py-0.5 rounded-md bg-slate-200 text-[11px] font-bold text-slate-600">Cerrada</span>}
+              </div>
+              <p className="text-xs text-slate-500 truncate">
+                {mostrarJornada && p.jornada_nombre ? `${p.jornada_nombre} · ` : ''}
+                {p.ubicacion || 'Sin ubicación'} · {p.total_lineas} artículos
+                {p.tipo === 'RECONTEO' && ` · ${p.total_items_reconteo} por recontar`}
+              </p>
+              <p className="text-[11px] text-slate-400 truncate">{resumenEquipo(p.equipo)}</p>
+            </div>
+            <ChevronRight className="w-5 h-5 text-slate-400 shrink-0" />
+          </button>
+          {onBorrar && p.tipo === 'CONTEO' && (
+            <button onClick={() => onBorrar(p.id)} disabled={borrando !== null} title={`Borrar la planilla #${p.id}`} aria-label={`Borrar la planilla #${p.id}`}
+              className="h-10 w-10 mr-2 flex items-center justify-center rounded-xl text-slate-400 hover:text-red-600 hover:bg-red-50 shrink-0 disabled:opacity-40">
+              {borrando === p.id ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
+            </button>
+          )}
+        </div>
       ))}
     </div>
   );

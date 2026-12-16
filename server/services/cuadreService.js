@@ -704,8 +704,36 @@ export function misPlanillas(usuario) {
     return rows;
   });
 }
+
+/**
+ * De qué planillas de CONTEO sale cada RECONTEO de la jornada: las que contaron alguno de sus
+ * artículos en la misma bodega. Se deduce de los datos porque un reconteo se arma desde el cuadre
+ * y puede mezclar varias planillas; por eso nadie llena `planilla_padre_id` (solo guarda una).
+ */
+async function conteosPorReconteo(c, jornadaId) {
+  const { rows } = await c.query(`
+    WITH claves AS (
+      SELECT p.id, p.tipo, l.articulo_codigo AS a, l.bodega_codigo AS b
+      FROM cuadre_planillas p JOIN cuadre_lineas l ON l.planilla_id = p.id
+      WHERE p.jornada_id = $1
+      UNION
+      SELECT p.id, p.tipo, r.articulo_codigo, r.bodega_codigo
+      FROM cuadre_planillas p JOIN cuadre_reconteo_items r ON r.planilla_id = p.id
+      WHERE p.jornada_id = $1
+    )
+    SELECT rec.id, ARRAY_AGG(DISTINCT con.id) AS conteos
+    FROM claves rec
+    JOIN claves con ON con.tipo = 'CONTEO' AND con.a = rec.a AND con.b = rec.b
+    WHERE rec.tipo = 'RECONTEO'
+    GROUP BY rec.id
+    ORDER BY rec.id
+  `, [jornadaId]);
+  return new Map(rows.map(r => [r.id, r.conteos]));
+}
+
 export function listarPlanillas(jornadaId) {
   return conCliente(async (c) => {
+    const conteos = await conteosPorReconteo(c, jornadaId);
     const { rows } = await c.query(`
       SELECT p.*, b.nombre AS bodega_nombre,
              (SELECT COUNT(*) FROM cuadre_lineas l WHERE l.planilla_id = p.id)::int AS total_lineas,
@@ -716,7 +744,48 @@ export function listarPlanillas(jornadaId) {
       WHERE p.jornada_id = $1
       ORDER BY p.created_at DESC
     `, [jornadaId]);
-    return rows;
+    // conteos: planillas de las que sale un reconteo (para avisar al borrar)
+    return rows.map(p => (p.tipo === 'RECONTEO' ? { ...p, conteos: conteos.get(p.id) || [] } : p));
+  });
+}
+
+/**
+ * Borra una planilla de CONTEO con sus líneas y su equipo (ON DELETE CASCADE). Solo admin y con
+ * la jornada abierta; no importa si la planilla ya estaba cerrada.
+ *
+ * Los reconteos no se borran sueltos, sino con su conteo:
+ *   · si el reconteo sale solo de esta planilla, se borra con ella (quedaría recontando algo
+ *     que ya no existe);
+ *   · si también recuenta artículos de otras planillas, no se borra nada (409), para no perder
+ *     un reconteo real ni dejarlo a medias.
+ */
+export async function eliminarPlanilla(planillaId, usuario) {
+  if (!usuario?.esAdmin) throw new CuadreError(403, 'Solo un administrador puede borrar planillas.');
+  return enTransaccion(async (c) => {
+    const p = await obtenerPlanilla(planillaId, c);
+    if (p.jornada_estado !== 'ABIERTA') throw new CuadreError(409, 'La jornada está cerrada: no admite cambios.');
+    if (p.tipo !== 'CONTEO') {
+      throw new CuadreError(409, 'Un reconteo no se borra solo: se borra junto con la planilla de conteo de la que salió.');
+    }
+
+    const reconteos = [...await conteosPorReconteo(c, p.jornada_id)].filter(([, conteos]) => conteos.includes(p.id));
+    const compartidos = reconteos.filter(([, conteos]) => conteos.length > 1).map(([id]) => `#${id}`);
+    if (compartidos.length) {
+      throw new CuadreError(409, `No se puede borrar la planilla #${p.id}: el reconteo ${compartidos.join(', ')} incluye artículos de esta planilla y de otras.`);
+    }
+
+    const ids = [p.id, ...reconteos.map(([id]) => id)];
+    const { rows } = await c.query(
+      'SELECT planilla_id, COUNT(*)::int AS lineas FROM cuadre_lineas WHERE planilla_id = ANY($1::int[]) GROUP BY planilla_id', [ids]
+    );
+    const lineasDe = new Map(rows.map(r => [r.planilla_id, r.lineas]));
+    await c.query('DELETE FROM cuadre_planillas WHERE id = ANY($1::int[])', [ids]);
+    return {
+      id: p.id,
+      jornada_id: p.jornada_id,
+      lineas: lineasDe.get(p.id) || 0,
+      reconteos: reconteos.map(([id]) => ({ id, lineas: lineasDe.get(id) || 0 }))
+    };
   });
 }
 

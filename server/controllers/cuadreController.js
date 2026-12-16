@@ -14,6 +14,7 @@ import {
   crearPlanilla,
   obtenerPlanillaPara,
   actualizarPlanilla,
+  eliminarPlanilla,
   actualizarEquipo,
   misPlanillas as listarMisPlanillas,
   listarCargas,
@@ -157,6 +158,12 @@ export const editarEquipo = manejar(async (req, res) => {
 
 export const editarPlanilla = manejar(async (req, res) => {
   res.json(await actualizarPlanilla(idNumerico(req.params.id), req.body || {}, usuarioDe(req)));
+});
+
+// Borrar una planilla de conteo (y los reconteos que salieron solo de ella): solo admin
+export const borrarPlanilla = manejar(async (req, res) => {
+  exigirAdmin(req);
+  res.json(await eliminarPlanilla(idNumerico(req.params.id), usuarioDe(req)));
 });
 
 export const nuevaLinea = manejar(async (req, res) => {

@@ -305,6 +305,7 @@ app.get('/api/cuadre/mis-planillas', cuadre.misPlanillas);
 app.get('/api/cuadre/planillas/:id', cuadre.planilla);
 app.put('/api/cuadre/planillas/:id/equipo', cuadre.editarEquipo);
 app.patch('/api/cuadre/planillas/:id', cuadre.editarPlanilla);
+app.delete('/api/cuadre/planillas/:id', destructiveLimiter, cuadre.borrarPlanilla);
 app.post('/api/cuadre/planillas/:id/lineas', cuadre.nuevaLinea);
 app.patch('/api/cuadre/lineas/:id', cuadre.editarLinea);
 app.delete('/api/cuadre/lineas/:id', cuadre.borrarLinea);

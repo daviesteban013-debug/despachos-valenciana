@@ -78,6 +78,7 @@ export const cuadreApi = {
   misPlanillas: () => json('/mis-planillas'),
   editarEquipo: (id, datos) => json(`/planillas/${id}/equipo`, { method: 'PUT', body: datos }),
   actualizarPlanilla: (id, datos) => json(`/planillas/${id}`, { method: 'PATCH', body: datos }),
+  borrarPlanilla: (id) => json(`/planillas/${id}`, { method: 'DELETE' }),
   agregarLinea: (planillaId, datos) => json(`/planillas/${planillaId}/lineas`, { method: 'POST', body: datos }),
   actualizarLinea: (id, datos) => json(`/lineas/${id}`, { method: 'PATCH', body: datos }),
   eliminarLinea: (id) => json(`/lineas/${id}`, { method: 'DELETE' }),
