@@ -22,6 +22,17 @@ pgPool = new Pool({
   connectionTimeoutMillis: 5000
 });
 
+// Si la base corta una conexión (reinicio, mantenimiento o suspensión), pg emite un 'error' y, si
+// nadie lo escucha, Node termina el proceso. Basta con registrarlo: el pool descarta esa conexión
+// y abre otra en la siguiente consulta.
+//  - Conexión inactiva: el error llega al pool.
+//  - Conexión en uso: pg-pool retira su manejador mientras está prestada, así que se pone uno aquí.
+//    La consulta en curso falla con su propio error y la atiende quien la hizo.
+const registrarCorte = (err) => console.error('[DB] La base de datos cortó una conexión:', err.message);
+pgPool.on('error', registrarCorte);
+pgPool.on('acquire', (cliente) => cliente.on('error', registrarCorte));
+pgPool.on('release', (_err, cliente) => cliente.removeListener('error', registrarCorte));
+
 console.log('✅ Pool PostgreSQL configurado correctamente.');
 
 export async function getDbClient() {

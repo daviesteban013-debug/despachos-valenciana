@@ -3,10 +3,11 @@ import cors from 'cors';
 import multer from 'multer';
 import dotenv from 'dotenv';
 import helmet from 'helmet';
-import rateLimit from 'express-rate-limit';
+import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
 import { createServer } from 'http';
 import { Server } from 'socket.io';
-import { requireWmsAuth, esAdmin, adminEmailsConfigurados, inicializarUsuariosAutorizados } from './middlewares/wmsAuth.js';
+import { PROXIES_DE_CONFIANZA } from './config/proxies.js';
+import { identificarUsuario, requireWmsAuth, esAdmin, adminEmailsConfigurados, inicializarUsuariosAutorizados } from './middlewares/wmsAuth.js';
 import * as usuariosAutorizados from './controllers/usuariosAutorizadosController.js';
 import { errorHandler } from './middlewares/errorHandler.js';
 import {
@@ -119,19 +120,36 @@ const requireAdminAuth = (req, res, next) => {
 // ──────────────────────────────────────────────────────────────────────────────
 // RATE LIMITING
 // ──────────────────────────────────────────────────────────────────────────────
-/** Límite global: 200 req / 15 minutos por IP */
+// A quién se le cuenta la petición: al usuario si hay sesión válida (id de cuenta firmado por Google,
+// que el cliente no puede inventar) o a la IP si no la hay. ipKeyGenerator agrupa las IPv6 por red
+// /56, para que nadie estrene cupo cambiando de dirección dentro de la suya.
+const claveDeCupo = (req) => (req.user ? `usuario:${req.user.sub}` : `ip:${ipKeyGenerator(req.ip)}`);
+
+// Con sesión: un digitador sin parar registra como mucho un artículo cada 5 s (180 en 15 minutos) y
+// gasta hasta 8 peticiones en cada uno (6 búsquedas al teclear, la del Enter y el registro): 1.440.
+// Se deja el doble por si la misma cuenta está abierta en dos equipos.
+const LIMITE_POR_USUARIO = 3000;
+
+// Sin sesión: cada pestaña abierta consulta /api/health cada 30 s (30 en 15 minutos), y lo que entra
+// por Vercel comparte unas pocas IP. Alcanza para unas 40 pestañas (1.200) más los 401 de sesiones
+// vencidas. Si se agota, quienes tienen sesión siguen trabajando: su cupo es aparte.
+const LIMITE_POR_IP = 1500;
+
+/** Límite general en 15 minutos: por usuario con sesión, por IP sin ella */
 const globalLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 200,
+  limit: (req) => (req.user ? LIMITE_POR_USUARIO : LIMITE_POR_IP),
+  keyGenerator: claveDeCupo,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Demasiadas peticiones. Intenta de nuevo en 15 minutos.' }
 });
 
-/** Límite estricto para rutas destructivas: 20 req / 15 minutos por IP */
+/** Límite estricto para rutas destructivas: 20 req / 15 minutos por usuario (siempre van tras la autenticación) */
 const destructiveLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  max: 20,
+  limit: 20,
+  keyGenerator: claveDeCupo,
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Límite de operaciones destructivas alcanzado. Intenta de nuevo en 15 minutos.' }
@@ -141,6 +159,7 @@ const destructiveLimiter = rateLimit({
 // APP Y HTTP SERVER
 // ──────────────────────────────────────────────────────────────────────────────
 const app = express();
+app.set('trust proxy', PROXIES_DE_CONFIANZA); // de quién se acepta X-Forwarded-For al calcular req.ip
 const PORT = process.env.PORT || 3001;
 
 const httpServer = createServer(app);
@@ -163,6 +182,7 @@ io.on('connection', (socket) => {
 // ──────────────────────────────────────────────────────────────────────────────
 app.use(helmet());
 app.use(cors(corsOptions));
+app.use(identificarUsuario); // antes del límite, para contar por usuario; aquí no se rechaza a nadie
 app.use(globalLimiter);
 
 // Límite de tamaño de body razonable (evita ataques de body flooding)

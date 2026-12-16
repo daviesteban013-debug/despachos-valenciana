@@ -156,12 +156,20 @@ function emailAutorizado(email) {
   return false;
 }
 
-export const requireWmsAuth = async (req, res, next) => {
+/**
+ * Verifica la sesión de la petición sin responder ni registrar nada.
+ * @returns {Promise<{user: object} | {status: number, body: object, registrar?: () => void}>}
+ *   el usuario (token firmado por Google y correo autorizado) o el rechazo que corresponde.
+ */
+async function verificarSesion(req) {
   try {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith('Bearer ')) {
-      console.warn('Bloqueado acceso a WMS: No se proporcionó Token Bearer');
-      return res.status(401).json({ error: 'Acceso Denegado. Token requerido.' });
+      return {
+        status: 401,
+        body: { error: 'Acceso Denegado. Token requerido.' },
+        registrar: () => console.warn('Bloqueado acceso a WMS: No se proporcionó Token Bearer')
+      };
     }
 
     const token = authHeader.split(' ')[1];
@@ -181,29 +189,52 @@ export const requireWmsAuth = async (req, res, next) => {
     const payload = ticket.getPayload();
 
     if (!payload || !payload.email_verified) {
-      return res.status(401).json({ error: 'Cuenta de Google no verificada.' });
+      return { status: 401, body: { error: 'Cuenta de Google no verificada.' } };
     }
 
     const email = (payload.email || '').toLowerCase();
 
     // 2. Validar autorización (dominio/whitelist)
     if (!emailAutorizado(email)) {
-      console.warn(`[wmsAuth] Acceso denegado (403) a: ${email}`);
-      return res.status(403).json({
-        error:
-          'Tu cuenta de Google no está autorizada para acceder al panel de logística de La Valenciana. ' +
-          'Contacta al administrador si crees que esto es un error.'
-      });
+      return {
+        status: 403,
+        body: {
+          error:
+            'Tu cuenta de Google no está autorizada para acceder al panel de logística de La Valenciana. ' +
+            'Contacta al administrador si crees que esto es un error.'
+        },
+        registrar: () => console.warn(`[wmsAuth] Acceso denegado (403) a: ${email}`)
+      };
     }
 
-    // Guardar usuario en request para uso posterior
-    req.user = payload;
-    next();
+    return { user: payload };
   } catch (error) {
-    console.error('Error verificando token de Google en Backend:', error.message);
-    return res.status(401).json({ 
-      error: 'Token inválido o expirado.',
-      details: error.message 
-    });
+    return {
+      status: 401,
+      body: { error: 'Token inválido o expirado.', details: error.message },
+      registrar: () => console.error('Error verificando token de Google en Backend:', error.message)
+    };
   }
+}
+
+/**
+ * Identifica al usuario sin exigir sesión: deja req.user solo si el token es válido y el correo
+ * está autorizado. Va ANTES del límite de peticiones, para que este sepa a quién contarle.
+ * Quien rechaza es requireWmsAuth, después del límite.
+ */
+export const identificarUsuario = async (req, res, next) => {
+  req.sesionWms = await verificarSesion(req);
+  req.user = req.sesionWms.user;
+  next();
+};
+
+/** Exige sesión. Reutiliza lo que verificó identificarUsuario o, si no corrió, verifica aquí. */
+export const requireWmsAuth = async (req, res, next) => {
+  const sesion = req.sesionWms || await verificarSesion(req);
+  if (!sesion.user) {
+    sesion.registrar?.();
+    return res.status(sesion.status).json(sesion.body);
+  }
+  req.user = sesion.user;
+  next();
 };
