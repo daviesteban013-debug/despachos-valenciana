@@ -91,6 +91,14 @@ test('por artículo se valoriza la diferencia neta, no la bruta', async () => {
   assert.equal(r.diferencias_sin_costo, 0);
 });
 
+const ADMIN = { email: 'admin@example.com', esAdmin: true };
+const DIGITADOR = { email: 'digitador@example.com', esAdmin: false };
+
+test('borrar planilla: sin ser admin da 403, antes de tocar la base', async () => {
+  await assert.rejects(cuadre.eliminarPlanilla(1, DIGITADOR), { statusCode: 403 });
+  await assert.rejects(cuadre.eliminarPlanilla(1, undefined), { statusCode: 403 });
+});
+
 // ── Con base de datos de pruebas ────────────────────────────────────────────
 const conBase = { skip: BASE_PRUEBAS ? false : 'define TEST_DATABASE_URL para correrla' };
 const CODIGO = 'ZZ-PRUEBA-COSTO';
@@ -144,6 +152,57 @@ test('la búsqueda dice si el artículo tiene existencias en la bodega, en otra 
   assert.deepEqual(await buscar(NINGUNA, en01, 1), [[NINGUNA, null, 0]]);
   // Sin jornada la búsqueda sigue como antes
   assert.deepEqual(await buscar('ZZ-PRUEBA-E', undefined, 2), [[NINGUNA, null, null], [OTRA, null, null]]);
+});
+
+test('borrar planilla: cae con sus líneas, su equipo y el reconteo que salió solo de ella', conBase, async () => {
+  await cuadre.inicializarTablasCuadre();
+  const [A, B] = ['ZZ-PRUEBA-B1', 'ZZ-PRUEBA-B2'];
+  await cuadre.importarArticulos(excel([['Código', 'Descripción'], [A, 'Uno'], [B, 'Dos']]));
+  const { id: jornada } = await cuadre.crearJornada({ nombre: JORNADA, fecha_corte: '2026-12-31', bodegas: ['00', '01'] }, ADMIN.email);
+
+  const conteo = async (...lineas) => {
+    const { id } = await cuadre.crearPlanilla(jornada, { bodega: '01', digitadores: [DIGITADOR.email] }, ADMIN);
+    for (const [articulo_codigo, cantidad] of lineas) await cuadre.agregarLinea(id, { articulo_codigo, cantidad }, DIGITADOR);
+    return id;
+  };
+  const reconteo = async (...codigos) => (await cuadre.crearReconteo(jornada, {
+    items: codigos.map(c => ({ articulo_codigo: c, bodega_codigo: '01' })), digitadores: [DIGITADOR.email]
+  }, ADMIN)).id;
+  const borrar = (id) => cuadre.eliminarPlanilla(id, ADMIN);
+  const existentes = async () => (await cuadre.listarPlanillas(jornada)).map(p => p.id).sort((x, y) => x - y);
+  const restos = async (...ids) => (await consultar(`
+    SELECT (SELECT COUNT(*) FROM cuadre_lineas WHERE planilla_id = ANY($1))
+         + (SELECT COUNT(*) FROM cuadre_planilla_equipo WHERE planilla_id = ANY($1))
+         + (SELECT COUNT(*) FROM cuadre_reconteo_items WHERE planilla_id = ANY($1)) AS n`, [ids]))[0].n;
+
+  // #1 cuenta A y tiene su propio reconteo; #2 cuenta B
+  const p1 = await conteo([A, 5], [A, 2]);
+  const r1 = await reconteo(A);
+  await cuadre.agregarLinea(r1, { articulo_codigo: A, bodega: '01', cantidad: 6 }, DIGITADOR);
+  const p2 = await conteo([B, 3]);
+  assert.deepEqual((await cuadre.listarPlanillas(jornada)).find(p => p.id === r1).conteos, [p1]);
+
+  // Un reconteo no se borra suelto, y con la jornada cerrada no se borra nada
+  await assert.rejects(borrar(r1), { statusCode: 409 });
+  await cuadre.actualizarJornada(jornada, { estado: 'CERRADA' });
+  await assert.rejects(borrar(p1), { statusCode: 409 });
+  await cuadre.actualizarJornada(jornada, { estado: 'ABIERTA' });
+
+  // Un reconteo con artículos de las dos protege a ambas
+  const mixto = await reconteo(A, B);
+  await assert.rejects(borrar(p1), (e) => e.statusCode === 409 && e.message.includes(`#${mixto}`));
+  assert.deepEqual(await existentes(), [p1, r1, p2, mixto]);
+  await consultar('DELETE FROM cuadre_planillas WHERE id = $1', [mixto]);
+
+  // Borrado: se van la planilla y su reconteo sin dejar restos; la otra queda intacta
+  assert.ok(Number(await restos(p1, r1)) > 0);
+  assert.deepEqual(await borrar(p1), { id: p1, jornada_id: jornada, lineas: 2, reconteos: [{ id: r1, lineas: 1 }] });
+  assert.equal(Number(await restos(p1, r1)), 0);
+  assert.deepEqual(await existentes(), [p2]);
+  await assert.rejects(borrar(p1), { statusCode: 404 });
+
+  // Una planilla vacía también se puede borrar
+  assert.deepEqual(await borrar(await conteo()).then(r => [r.lineas, r.reconteos]), [0, []]);
 });
 
 after(async () => {
