@@ -57,7 +57,13 @@ const json = async (ruta, opciones) => (await pedir(ruta, opciones)).json();
 export const cuadreApi = {
   permisos: () => json('/permisos'),
   bodegas: () => json('/bodegas'),
-  buscarArticulos: (q) => json(`/articulos?q=${encodeURIComponent(q)}&limite=15`),
+  // Con jornada y bodega, cada artículo trae sus existencias según la última carga del TNS
+  buscarArticulos: (q, { jornadaId, bodega } = {}) => {
+    const p = new URLSearchParams({ q, limite: 15 });
+    if (jornadaId) p.append('jornada_id', jornadaId);
+    if (bodega) p.append('bodega', bodega);
+    return json(`/articulos?${p.toString()}`);
+  },
 
   jornadas: () => json('/jornadas'),
   jornada: (id) => json(`/jornadas/${id}`),

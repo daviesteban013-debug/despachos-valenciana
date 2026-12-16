@@ -94,6 +94,7 @@ test('por artículo se valoriza la diferencia neta, no la bruta', async () => {
 // ── Con base de datos de pruebas ────────────────────────────────────────────
 const conBase = { skip: BASE_PRUEBAS ? false : 'define TEST_DATABASE_URL para correrla' };
 const CODIGO = 'ZZ-PRUEBA-COSTO';
+const JORNADA = 'ZZ-PRUEBA jornada';
 
 async function consultar(sql, params) {
   const { getDbClient } = await import('../config/db.js');
@@ -119,6 +120,34 @@ test('importar sin la columna costo conserva el costo guardado', conBase, async 
   assert.equal(await guardado(), 0);
 });
 
+test('la búsqueda dice si el artículo tiene existencias en la bodega, en otra o en ninguna', conBase, async () => {
+  await cuadre.inicializarTablasCuadre();
+  const [NINGUNA, OTRA, AQUI, FUERA] = ['ZZ-PRUEBA-EX', 'ZZ-PRUEBA-EX1', 'ZZ-PRUEBA-EX2', 'ZZ-PRUEBA-EX3'];
+  await cuadre.importarArticulos(excel([
+    ['Código', 'Descripción'], [NINGUNA, 'Sin existencias'], [OTRA, 'En otra bodega'], [AQUI, 'En esta bodega'], [FUERA, 'Fuera de la jornada']
+  ]));
+  const { id } = await cuadre.crearJornada({ nombre: JORNADA, fecha_corte: '2026-12-31', bodegas: ['00', '01'] }, 'prueba@example.com');
+  const cargar = (...filas) => cuadre.importarExistencias(id, excel([['Código', 'Bodega', 'Cantidad'], ...filas]), 'prueba.xlsx');
+  const buscar = async (q, opciones, limite) => (await cuadre.buscarArticulos(q, limite, opciones))
+    .map(a => [a.codigo, a.existencia_bodega, a.existencia_total]);
+  const en01 = { jornadaId: id, bodega: '1' };   // "1" se normaliza a "01"
+
+  // Sin cargas no hay con qué comparar: null, que no es lo mismo que "no tiene"
+  assert.ok((await buscar('ZZ-PRUEBA-EX', en01)).every(([, aqui, total]) => aqui === null && total === null));
+
+  await cargar([NINGUNA, '01', 99]);                                        // carga vieja: no se usa
+  await cargar([AQUI, '01', 7], [AQUI, '00', 3], [OTRA, '00', 5], [FUERA, '02', 8]);   // 02 no está en la jornada
+
+  // Primero el que está en la bodega, luego el que está en otra, luego el resto
+  assert.deepEqual(await buscar('zz-prueba-e', en01), [[AQUI, 7, 10], [OTRA, null, 5], [NINGUNA, null, 0], [FUERA, null, 0]]);
+  // El código exacto no se pierde por el límite aunque no tenga existencias
+  assert.deepEqual(await buscar(NINGUNA, en01, 1), [[NINGUNA, null, 0]]);
+  // Sin jornada la búsqueda sigue como antes
+  assert.deepEqual(await buscar('ZZ-PRUEBA-E', undefined, 2), [[NINGUNA, null, null], [OTRA, null, null]]);
+});
+
 after(async () => {
-  if (BASE_PRUEBAS) await consultar('DELETE FROM cuadre_articulos WHERE codigo = $1', [CODIGO]);
+  if (!BASE_PRUEBAS) return;
+  await consultar('DELETE FROM cuadre_jornadas WHERE nombre = $1', [JORNADA]);
+  await consultar(`DELETE FROM cuadre_articulos WHERE codigo LIKE 'ZZ-PRUEBA-%'`);
 });

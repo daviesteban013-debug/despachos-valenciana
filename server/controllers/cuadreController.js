@@ -69,8 +69,11 @@ export const bodegas = manejar(async (req, res) => {
   res.json(await listarBodegas());
 });
 
+// GET /api/cuadre/articulos?q=&limite=&jornada_id=&bodega=  (con jornada, incluye existencias del TNS)
 export const articulos = manejar(async (req, res) => {
-  res.json(await buscarArticulos(req.query.q, req.query.limite));
+  const { q, limite, jornada_id, bodega } = req.query;
+  const jornadaId = jornada_id ? idNumerico(jornada_id, 'jornada_id') : null;
+  res.json(await buscarArticulos(q, limite, { jornadaId, bodega }));
 });
 
 export const jornadas = manejar(async (req, res) => {
