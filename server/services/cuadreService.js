@@ -236,18 +236,51 @@ export function listarBodegas() {
   return conCliente(async (c) => (await c.query('SELECT codigo, nombre FROM cuadre_bodegas ORDER BY codigo')).rows);
 }
 
-export function buscarArticulos(q = '', limite = 20) {
+/**
+ * Busca por código o descripción. Con `jornadaId` agrega lo que dice la última carga del TNS,
+ * en unidad menor: `existencia_bodega` (en la bodega pedida; null si no aparece ahí) y
+ * `existencia_total` (suma de las bodegas de la jornada). `existencia_total` en null significa
+ * que no hay con qué comparar (sin jornada o sin cargas), que no es lo mismo que 0.
+ *
+ * El código exacto va siempre primero, tenga o no existencias: si no, el límite podría dejar
+ * por fuera justo el artículo que se escaneó.
+ */
+export function buscarArticulos(q = '', limite = 20, { jornadaId = null, bodega = null } = {}) {
   const texto = String(q || '').trim();
   if (!texto) return Promise.resolve([]);
   return conCliente(async (c) => {
     const { rows } = await c.query(`
-      SELECT codigo, descripcion, unidad_menor, unidad_mayor, factor, inactivo, costo
-      FROM cuadre_articulos
-      WHERE codigo ILIKE $1 OR descripcion ILIKE $2
-      ORDER BY (codigo = $3) DESC, (codigo ILIKE $1) DESC, codigo
+      WITH carga AS (
+        SELECT MAX(id) AS id FROM cuadre_cargas WHERE jornada_id = $5::int
+      ),
+      exis AS (
+        SELECT e.articulo_codigo,
+               SUM(e.cantidad) FILTER (WHERE e.bodega_codigo = $6::varchar) AS en_bodega,
+               SUM(e.cantidad) AS total
+        FROM cuadre_existencias e
+        JOIN cuadre_jornada_bodegas jb ON jb.jornada_id = $5::int AND jb.bodega_codigo = e.bodega_codigo
+        WHERE e.carga_id = (SELECT id FROM carga)
+        GROUP BY e.articulo_codigo
+      )
+      SELECT a.codigo, a.descripcion, a.unidad_menor, a.unidad_mayor, a.factor, a.inactivo, a.costo,
+             exis.en_bodega AS existencia_bodega,
+             CASE WHEN carga.id IS NOT NULL THEN COALESCE(exis.total, 0) END AS existencia_total
+      FROM cuadre_articulos a
+      CROSS JOIN carga
+      LEFT JOIN exis ON exis.articulo_codigo = a.codigo
+      WHERE a.codigo ILIKE $1 OR a.descripcion ILIKE $2
+      ORDER BY (a.codigo = $3) DESC,
+               CASE WHEN exis.en_bodega > 0 THEN 0 WHEN exis.total > 0 THEN 1 ELSE 2 END,
+               (a.codigo ILIKE $1) DESC, a.codigo
       LIMIT $4
-    `, [`${texto}%`, `%${texto}%`, texto.toUpperCase(), Math.min(Number(limite) || 20, 50)]);
-    return rows.map(r => ({ ...r, factor: num(r.factor), costo: num(r.costo) }));
+    `, [
+      `${texto}%`, `%${texto}%`, texto.toUpperCase(), Math.min(Number(limite) || 20, 50),
+      jornadaId, textoBodega(bodega) || null
+    ]);
+    return rows.map(r => ({
+      ...r, factor: num(r.factor), costo: num(r.costo),
+      existencia_bodega: num(r.existencia_bodega), existencia_total: num(r.existencia_total)
+    }));
   });
 }
 

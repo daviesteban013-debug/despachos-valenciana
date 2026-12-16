@@ -1,9 +1,27 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { ArrowLeft, Loader2, Search, Plus, Trash2, Pencil, Lock, Unlock, CheckCircle2, Circle, RotateCcw, Users } from 'lucide-react';
+import { ArrowLeft, Loader2, Search, Plus, Trash2, Pencil, Lock, Unlock, CheckCircle2, Circle, RotateCcw, Users, AlertTriangle } from 'lucide-react';
 import { cuadreApi, formatoCantidad } from '../services/cuadreApi';
 import EquipoEditor, { separarEquipo, resumenEquipo } from './EquipoEditor';
 
 const aNumero = (v) => Number(String(v ?? '').trim().replace(',', '.'));
+
+// Qué dice el TNS del artículo. null = la jornada no tiene cargas, no hay con qué comparar.
+function situacionExistencia(a) {
+  if (!a || a.existencia_total === null || a.existencia_total === undefined) return null;
+  if (a.existencia_bodega > 0) return 'EN_BODEGA';
+  return a.existencia_total > 0 ? 'EN_OTRA' : 'NINGUNA';
+}
+
+function MarcaExistencia({ articulo }) {
+  const situacion = situacionExistencia(articulo);
+  if (!situacion) return null;
+  const [texto, color] = {
+    EN_BODEGA: [`En sistema: ${formatoCantidad(articulo.existencia_bodega)} ${articulo.unidad_menor}`, 'bg-emerald-100 text-emerald-800'],
+    EN_OTRA: ['En otra bodega', 'bg-amber-100 text-amber-800'],
+    NINGUNA: ['Sin existencias en el TNS', 'bg-slate-100 text-slate-600']
+  }[situacion];
+  return <span className={`shrink-0 px-2 py-0.5 rounded-lg text-[11px] font-bold whitespace-nowrap ${color}`}>{texto}</span>;
+}
 
 export default function CapturaPlanilla({ planillaId, bodegas, usuario, esAdmin, onVolver, notificar }) {
   const [planilla, setPlanilla] = useState(null);
@@ -40,21 +58,45 @@ export default function CapturaPlanilla({ planillaId, bodegas, usuario, esAdmin,
 
   useEffect(() => { cargar(); }, [cargar]);
 
+  // Busca con las existencias de la jornada en una bodega, y anota cuál se consultó
+  const jornadaId = planilla?.jornada_id;
+  const buscar = useCallback(async (q, enBodega) => {
+    const encontrados = await cuadreApi.buscarArticulos(q, { jornadaId, bodega: enBodega });
+    return encontrados.map(a => ({ ...a, bodega_consultada: enBodega }));
+  }, [jornadaId]);
+
   // Búsqueda de artículos con espera corta mientras se escribe
   useEffect(() => {
     if (articulo || texto.trim().length < 2) { setSugerencias([]); return; }
+    let vigente = true;   // descarta respuestas que llegan tarde (ya se escribió otra cosa o se eligió)
     const t = setTimeout(async () => {
       setBuscando(true);
       try {
-        setSugerencias(await cuadreApi.buscarArticulos(texto.trim()));
+        const encontrados = await buscar(texto.trim(), bodega);
+        if (vigente) setSugerencias(encontrados);
       } catch (err) {
-        notificar('error', err.message);
+        if (vigente) notificar('error', err.message);
       } finally {
-        setBuscando(false);
+        if (vigente) setBuscando(false);
       }
     }, 250);
-    return () => clearTimeout(t);
-  }, [texto, articulo, notificar]);
+    return () => { vigente = false; clearTimeout(t); setBuscando(false); };
+  }, [texto, articulo, bodega, buscar, notificar]);
+
+  // Si cambian la bodega con un artículo ya elegido, se consulta su existencia en la nueva
+  const codigoElegido = articulo?.codigo;
+  const bodegaConsultada = articulo?.bodega_consultada;
+  useEffect(() => {
+    if (!codigoElegido || bodegaConsultada === bodega) return;
+    let vigente = true;
+    buscar(codigoElegido, bodega)
+      .then(encontrados => {
+        const actual = encontrados.find(a => a.codigo === codigoElegido);
+        if (vigente && actual) setArticulo(actual);
+      })
+      .catch(err => { if (vigente) notificar('error', err.message); });
+    return () => { vigente = false; };
+  }, [codigoElegido, bodegaConsultada, bodega, buscar, notificar]);
 
   if (cargando) {
     return <div className="flex items-center justify-center py-16 text-slate-500 gap-2"><Loader2 className="w-5 h-5 animate-spin text-[#E11D24]" /> Cargando planilla...</div>;
@@ -70,6 +112,8 @@ export default function CapturaPlanilla({ planillaId, bodegas, usuario, esAdmin,
   // Cerrar: admin o digitador. Reabrir: solo admin.
   const puedeCambiarEstado = planilla.jornada_estado === 'ABIERTA' && (esAdmin || (esDigitador && planilla.estado === 'ABIERTA'));
   const tieneMayor = articulo && articulo.unidad_mayor && articulo.unidad_mayor !== articulo.unidad_menor;
+  // Solo avisa con la existencia de la bodega que está elegida en este momento
+  const situacion = bodegaConsultada === bodega ? situacionExistencia(articulo) : null;
 
   const elegir = (a) => {
     setArticulo(a);
@@ -80,9 +124,9 @@ export default function CapturaPlanilla({ planillaId, bodegas, usuario, esAdmin,
   };
 
   // Carga el artículo completo (con unidad mayor y factor) a partir de su código
-  const elegirPorCodigo = async (codigo) => {
+  const elegirPorCodigo = async (codigo, enBodega) => {
     try {
-      const encontrados = await cuadreApi.buscarArticulos(codigo);
+      const encontrados = await buscar(codigo, enBodega);
       const exacto = encontrados.find(a => a.codigo === codigo);
       if (exacto) elegir(exacto);
       else notificar('error', `El artículo ${codigo} no está en el catálogo cargado.`);
@@ -109,7 +153,7 @@ export default function CapturaPlanilla({ planillaId, bodegas, usuario, esAdmin,
     const exacto = sugerencias.find(s => s.codigo === codigo);
     if (exacto) { elegir(exacto); return; }
     try {
-      const encontrados = await cuadreApi.buscarArticulos(codigo);
+      const encontrados = await buscar(codigo, bodega);
       const coincidencia = encontrados.find(a => a.codigo === codigo) || (encontrados.length === 1 ? encontrados[0] : null);
       if (coincidencia) elegir(coincidencia);
       else if (encontrados.length === 0) notificar('error', `No se encontró el artículo "${codigo}".`);
@@ -248,7 +292,7 @@ export default function CapturaPlanilla({ planillaId, bodegas, usuario, esAdmin,
               const listo = recontados.has(`${i.articulo_codigo}|${i.bodega_codigo}`);
               return (
                 <button key={`${i.articulo_codigo}|${i.bodega_codigo}`} disabled={!editable || listo}
-                  onClick={() => { setBodega(i.bodega_codigo); elegirPorCodigo(i.articulo_codigo); }}
+                  onClick={() => { setBodega(i.bodega_codigo); elegirPorCodigo(i.articulo_codigo, i.bodega_codigo); }}
                   className={`text-left text-xs flex items-center gap-2 px-2 py-1.5 rounded-lg ${listo ? 'text-emerald-800' : 'text-amber-900 hover:bg-amber-100'}`}>
                   {listo ? <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" /> : <Circle className="w-4 h-4 shrink-0" />}
                   <span className="font-mono font-bold">{i.articulo_codigo}</span>
@@ -278,10 +322,13 @@ export default function CapturaPlanilla({ planillaId, bodegas, usuario, esAdmin,
               <ul className="absolute z-20 left-0 right-0 mt-1 bg-white border border-slate-200 rounded-xl shadow-xl max-h-64 overflow-y-auto">
                 {sugerencias.map(s => (
                   <li key={s.codigo}>
-                    <button type="button" onClick={() => elegir(s)} className="w-full text-left px-3 py-2 hover:bg-red-50 border-b border-slate-50 last:border-0">
-                      <span className="font-mono font-bold text-sm text-slate-900">{s.codigo}</span>
-                      <span className="ml-2 text-xs text-slate-600">{s.descripcion}</span>
-                      {s.inactivo && <span className="ml-2 text-[10px] font-bold text-amber-700">INACTIVO</span>}
+                    <button type="button" onClick={() => elegir(s)} className="w-full text-left px-3 py-2 hover:bg-red-50 border-b border-slate-50 last:border-0 flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                      <span className="min-w-0">
+                        <span className="font-mono font-bold text-sm text-slate-900">{s.codigo}</span>
+                        <span className="ml-2 text-xs text-slate-600">{s.descripcion}</span>
+                        {s.inactivo && <span className="ml-2 text-[10px] font-bold text-amber-700">INACTIVO</span>}
+                      </span>
+                      <MarcaExistencia articulo={s} />
                     </button>
                   </li>
                 ))}
@@ -330,6 +377,18 @@ export default function CapturaPlanilla({ planillaId, bodegas, usuario, esAdmin,
           </div>
           {tieneMayor && unidadTipo === 'MAYOR' && aNumero(cantidad) > 0 && (
             <p className="text-xs text-slate-500">= {formatoCantidad(aNumero(cantidad) * articulo.factor)} {articulo.unidad_menor}</p>
+          )}
+          {/* Solo avisa, no bloquea: un sobrante real también se cuenta */}
+          {(situacion === 'EN_OTRA' || situacion === 'NINGUNA') && (
+            <p role="status" className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
+              <AlertTriangle className="w-4 h-4 shrink-0" />
+              <span>
+                {situacion === 'EN_OTRA'
+                  ? `El TNS no tiene existencias de este artículo en la bodega ${bodega}, pero sí en otra. Revisa el código y la bodega.`
+                  : 'El TNS no tiene existencias de este artículo en ninguna bodega de la jornada. Revisa el código.'}
+                {' '}Si de verdad lo contaste aquí, regístralo.
+              </span>
+            </p>
           )}
         </form>
       ) : (
