@@ -3,6 +3,10 @@
         {
             "source": "/api/:path*",
             "destination": "https://despachos-valenciana.onrender.com/api/:path*"
+        },
+        {
+            "source": "/((?!api/|.*\\.).*)",
+            "destination": "/index.html"
         }
     ]
 }
