@@ -7,7 +7,7 @@
     "dev": "vite",
     "start": "node server/server.js",
     "server": "node server/server.js",
-    "test:servidor": "node --test server/tests/limites.test.js server/tests/conexionBase.test.js server/tests/sesion.test.js server/tests/sesionSinSecreto.test.js server/tests/autorizadosAlArrancar.test.js",
+    "test:servidor": "node --test server/tests/limites.test.js server/tests/conexionBase.test.js server/tests/sesion.test.js server/tests/sesionSinSecreto.test.js server/tests/autorizadosAlArrancar.test.js server/tests/tablasAlArrancar.test.js",
     "test:concurrencia": "node server/tests/concurrencia.test.js",
     "build": "vite build",
     "preview": "vite preview"

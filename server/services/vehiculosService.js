@@ -58,13 +58,11 @@ function guardarVehiculosLocal(vehiculos) {
 /**
  * Inicializa la tabla de vehículos en PostgreSQL si no existe
  * y asegura que los vehículos de la flota base estén registrados.
+ * Devuelve si quedó lista (ver tablasService.js).
  */
 export async function inicializarTablaVehiculos() {
   const client = await getDbClient();
-  if (!client) {
-    console.warn('[VEHICULOS] PostgreSQL no disponible al iniciar. Se usará almacenamiento local.');
-    return;
-  }
+  if (!client) return false;
 
   try {
     await client.query(`
@@ -94,8 +92,7 @@ export async function inicializarTablaVehiculos() {
       }
     }
     console.log('✅ Tabla vehiculos verificada/inicializada en PostgreSQL.');
-  } catch (err) {
-    console.error('[VEHICULOS] Error inicializando tabla vehiculos:', err.message);
+    return true;
   } finally {
     client.release();
   }

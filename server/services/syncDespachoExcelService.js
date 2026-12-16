@@ -17,12 +17,10 @@ import { registrarDespachoEnPlantilla } from './plantillaExcelService.js';
 // Tiempo tras el cual un EN_PROCESO se considera abandonado (caída del proceso)
 const MINUTOS_RECLAMO_EN_PROCESO = 5;
 
+/** Agrega a despachos las columnas que falten. Devuelve si quedaron listas (ver tablasService.js). */
 export async function inicializarColumnasDespachos() {
   const client = await getDbClient();
-  if (!client) {
-    console.warn('[SYNC-EXCEL] PostgreSQL no disponible al iniciar. Se omitió la migración de columnas sync_excel_*.');
-    return;
-  }
+  if (!client) return false;
 
   try {
     await client.query(`
@@ -52,8 +50,7 @@ export async function inicializarColumnasDespachos() {
       console.log(`[SYNC-EXCEL] ${rowCount} despacho(s) histórico(s) marcados como ya registrados en Excel.`);
     }
     console.log('✅ Columnas sync_excel_* y unidad verificadas en despachos.');
-  } catch (err) {
-    console.error('[SYNC-EXCEL] Error migrando columnas sync_excel_*:', err.message);
+    return true;
   } finally {
     client.release();
   }

@@ -65,10 +65,7 @@ const num = (v) => (v === null || v === undefined ? null : Number(v));
 // ────────────────────────────────────────────────────────────────────────────
 export async function inicializarTablasCuadre() {
   const client = await getDbClient();
-  if (!client) {
-    console.warn('[CUADRE] PostgreSQL no disponible al iniciar. Se omitió la creación de tablas cuadre_*.');
-    return;
-  }
+  if (!client) return false;
   try {
     // Candado: si arrancan dos instancias a la vez, una espera a la otra
     await client.query('BEGIN');
@@ -217,9 +214,10 @@ export async function inicializarTablasCuadre() {
     );
     await client.query('COMMIT');
     console.log('✅ Tablas cuadre_* verificadas (cuadre de inventario).');
+    return true;
   } catch (err) {
     await client.query('ROLLBACK').catch(() => {});
-    console.error('[CUADRE] Error creando tablas cuadre_*:', err.message);
+    throw err;
   } finally {
     client.release();
   }
