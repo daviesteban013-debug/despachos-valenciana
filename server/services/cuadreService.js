@@ -27,6 +27,12 @@ const BODEGAS_INICIALES = [
   ['H', 'EXHIBICION'], ['P', 'PATIOS'], ['Y', 'DESPACHOS']
 ];
 
+// Bodegas con mercancía YA FACTURADA que todavía no sale. El TNS la descontó al facturar, así que
+// lo contado ahí no es existencia: no suma (inflaría el conteo y daría sobrantes falsos) ni resta
+// (el TNS ya la restó; volver a hacerlo daría faltantes falsos). Queda fuera de diferencias,
+// totales, exactitud y traslados, y se informa aparte como "en despachos".
+const BODEGAS_DESPACHOS = new Set(['Y']);
+
 export class CuadreError extends Error {
   constructor(statusCode, message) {
     super(message);
@@ -235,7 +241,10 @@ export async function inicializarTablasCuadre() {
 // BODEGAS Y ARTÍCULOS
 // ────────────────────────────────────────────────────────────────────────────
 export function listarBodegas() {
-  return conCliente(async (c) => (await c.query('SELECT codigo, nombre FROM cuadre_bodegas ORDER BY codigo')).rows);
+  return conCliente(async (c) => {
+    const { rows } = await c.query('SELECT codigo, nombre FROM cuadre_bodegas ORDER BY codigo');
+    return rows.map(b => ({ ...b, despachos: BODEGAS_DESPACHOS.has(b.codigo) }));
+  });
 }
 
 /**
@@ -972,6 +981,8 @@ export function eliminarLinea(lineaId, usuario) {
 // Cantidad final = reconteo si existe para (artículo, bodega); si no, el conteo.
 // Los artículos con existencia en el sistema que nadie contó quedan como
 // "sin contar" y NO entran en la medición del error.
+// Las filas de BODEGAS_DESPACHOS no se comparan: van con diferencia null y sistema 0.
+// Lo que el TNS diga tener ahí queda en existencia_tns, para avisar (debería ser 0).
 // ────────────────────────────────────────────────────────────────────────────
 export async function calcularFilasCuadre(c, jornadaId) {
   const { rows } = await c.query(`
@@ -1020,24 +1031,28 @@ export async function calcularFilasCuadre(c, jornadaId) {
   `, [jornadaId]);
 
   return rows.map(r => {
-    const sistema = num(r.sistema) || 0;
+    const enDespachos = BODEGAS_DESPACHOS.has(r.bodega_codigo);
+    const existenciaTns = num(r.sistema) || 0;
+    const sistema = enDespachos ? 0 : existenciaTns;
     const conteo = num(r.conteo);
     const reconteo = num(r.reconteo);
     const contado = conteo !== null || reconteo !== null;
     const final = reconteo !== null ? reconteo : (conteo !== null ? conteo : null);
-    const diferencia = contado ? redondear(final - sistema) : null;
+    const diferencia = contado && !enDespachos ? redondear(final - sistema) : null;
     const costo = num(r.costo) || 0;
     let estado;
-    if (!contado) estado = r.marcado_reconteo ? 'PENDIENTE_RECONTEO' : 'SIN_CONTAR';
+    if (enDespachos) estado = 'VENDIDO_EN_BODEGA';
+    else if (!contado) estado = r.marcado_reconteo ? 'PENDIENTE_RECONTEO' : 'SIN_CONTAR';
     else if (r.marcado_reconteo && reconteo === null) estado = 'PENDIENTE_RECONTEO';
     else if (diferencia === 0) estado = 'CUADRA';
     else estado = diferencia > 0 ? 'SOBRANTE' : 'FALTANTE';
     return {
       articulo_codigo: r.articulo_codigo,
       bodega_codigo: r.bodega_codigo,
+      tipo_bodega: enDespachos ? 'DESPACHOS' : 'NORMAL',
       descripcion: r.descripcion || '(no está en el catálogo)',
       unidad: r.unidad,
-      sistema, conteo, reconteo,
+      sistema, existencia_tns: existenciaTns, conteo, reconteo,
       final, diferencia,
       costo,
       valor_diferencia: valorizar(diferencia, costo),
@@ -1049,9 +1064,12 @@ export async function calcularFilasCuadre(c, jornadaId) {
 
 const redondear = (n) => Math.round(n * 10000) / 10000;
 
+const esDeDespachos = (f) => f.tipo_bodega === 'DESPACHOS';
+
 /** Diferencia en pesos (null si no se ha contado). El `|| 0` evita el -0 de los artículos sin costo. */
 const valorizar = (diferencia, costo) => (diferencia === null ? null : redondear(diferencia * costo) || 0);
 
+/** Totales del cuadre. Las bodegas de despachos van aparte, en `despachos`: no cuentan en `total` ni en `por_bodega`. */
 export function resumir(filas) {
   const base = () => ({
     articulos: 0, contados: 0, cuadran: 0, con_diferencia: 0,
@@ -1061,7 +1079,14 @@ export function resumir(filas) {
   });
   const total = base();
   const porBodega = {};
+  const despachos = {};
   for (const f of filas) {
+    if (esDeDespachos(f)) {
+      const d = (despachos[f.bodega_codigo] ||= { articulos: 0, unidades: 0, articulos_tns: 0, existencia_tns: 0 });
+      if (f.final > 0) { d.articulos++; d.unidades = redondear(d.unidades + f.final); }
+      if (f.existencia_tns) { d.articulos_tns++; d.existencia_tns = redondear(d.existencia_tns + f.existencia_tns); }
+      continue;
+    }
     const grupos = [total, (porBodega[f.bodega_codigo] ||= base())];
     for (const g of grupos) {
       g.articulos++;
@@ -1093,7 +1118,8 @@ export function resumir(filas) {
   });
   return {
     total: cerrar(total),
-    por_bodega: Object.fromEntries(Object.entries(porBodega).map(([b, g]) => [b, cerrar(g)]))
+    por_bodega: Object.fromEntries(Object.entries(porBodega).map(([b, g]) => [b, cerrar(g)])),
+    despachos
   };
 }
 
@@ -1104,7 +1130,8 @@ const FILTROS = {
   faltantes: f => f.estado === 'FALTANTE',
   cuadran: f => f.estado === 'CUADRA',
   sin_contar: f => f.estado === 'SIN_CONTAR',
-  reconteo: f => f.estado === 'PENDIENTE_RECONTEO'
+  reconteo: f => f.estado === 'PENDIENTE_RECONTEO',
+  despachos: esDeDespachos
 };
 
 export function obtenerCuadre(jornadaId, { bodega, filtro = 'todos', q = '', limite = 300, desde = 0 } = {}) {
@@ -1140,6 +1167,7 @@ export function obtenerCuadre(jornadaId, { bodega, filtro = 'todos', q = '', lim
 // cuánto falta o sobra de verdad (diferencia neta) y de qué bodega sale.
 // Si alguna bodega con existencia en el sistema no se ha contado, el artículo
 // queda INCOMPLETO para no confundir "sin contar" con "faltante".
+// Lo contado en BODEGAS_DESPACHOS no entra en esos totales: va en `en_despachos`.
 // ────────────────────────────────────────────────────────────────────────────
 export function consolidarPorArticulo(filas) {
   const grupos = new Map();
@@ -1155,7 +1183,8 @@ export function consolidarPorArticulo(filas) {
     const faltante = redondear(contadas.filter(f => f.diferencia < 0).reduce((s, f) => s - f.diferencia, 0));
     const sobrante = redondear(contadas.filter(f => f.diferencia > 0).reduce((s, f) => s + f.diferencia, 0));
     let estado;
-    if (contadas.length === 0) estado = 'SIN_CONTAR';
+    if (lista.every(esDeDespachos)) estado = 'VENDIDO_EN_BODEGA';   // solo está en despachos: nada que cuadrar
+    else if (contadas.length === 0) estado = 'SIN_CONTAR';
     else if (sinContarConStock.length > 0) estado = 'INCOMPLETO';
     else if (neto === 0) estado = 'CUADRA';
     else estado = neto > 0 ? 'SOBRANTE' : 'FALTANTE';
@@ -1168,6 +1197,7 @@ export function consolidarPorArticulo(filas) {
       bodegas_sin_contar: sinContarConStock.map(f => f.bodega_codigo),
       sistema_total: redondear(lista.reduce((s, f) => s + f.sistema, 0)),
       contado_total: contadas.length ? redondear(contadas.reduce((s, f) => s + f.final, 0)) : null,
+      en_despachos: redondear(lista.filter(esDeDespachos).reduce((s, f) => s + (f.final ?? 0), 0)),
       diferencia_neta: neto,
       costo: lista[0].costo,
       valor_diferencia_neta: valorizar(neto, lista[0].costo),
@@ -1177,7 +1207,10 @@ export function consolidarPorArticulo(filas) {
       pendiente_reconteo: lista.some(f => f.estado === 'PENDIENTE_RECONTEO'),
       estado,
       bodegas: lista
-        .map(f => ({ bodega_codigo: f.bodega_codigo, sistema: f.sistema, conteo: f.conteo, reconteo: f.reconteo, final: f.final, diferencia: f.diferencia, estado: f.estado }))
+        .map(f => ({
+          bodega_codigo: f.bodega_codigo, tipo_bodega: f.tipo_bodega, sistema: f.sistema, existencia_tns: f.existencia_tns,
+          conteo: f.conteo, reconteo: f.reconteo, final: f.final, diferencia: f.diferencia, estado: f.estado
+        }))
         .sort((a, b) => a.bodega_codigo.localeCompare(b.bodega_codigo))
     });
   }
@@ -1188,9 +1221,11 @@ export function resumirArticulos(articulos) {
   const r = {
     articulos: articulos.length, en_varias_bodegas: 0, cuadran: 0, con_faltante: 0, con_sobrante: 0,
     compensados: 0, incompletos: 0, sin_contar: 0, faltante_neto_total: 0, sobrante_neto_total: 0,
-    valor_faltante: 0, valor_sobrante: 0, diferencias_sin_costo: 0
+    valor_faltante: 0, valor_sobrante: 0, diferencias_sin_costo: 0,
+    unidades_en_despachos: 0
   };
   for (const a of articulos) {
+    r.unidades_en_despachos += a.en_despachos;
     if (a.num_bodegas > 1) r.en_varias_bodegas++;
     if (a.compensado) r.compensados++;
     if ((a.estado === 'FALTANTE' || a.estado === 'SOBRANTE') && !a.costo) r.diferencias_sin_costo++;
@@ -1213,6 +1248,7 @@ export function resumirArticulos(articulos) {
     sobrante_neto_total: redondear(r.sobrante_neto_total),
     valor_faltante: redondear(r.valor_faltante),
     valor_sobrante: redondear(r.valor_sobrante),
+    unidades_en_despachos: redondear(r.unidades_en_despachos),
     exactitud_pct: completos ? Math.round((r.cuadran / completos) * 1000) / 10 : null
   };
 }
@@ -1226,7 +1262,8 @@ const FILTROS_ARTICULO = {
   compensados: a => a.compensado,
   cuadran: a => a.estado === 'CUADRA',
   incompletos: a => a.estado === 'INCOMPLETO',
-  sin_contar: a => a.estado === 'SIN_CONTAR'
+  sin_contar: a => a.estado === 'SIN_CONTAR',
+  despachos: a => a.en_despachos > 0
 };
 
 export function obtenerCuadrePorArticulo(jornadaId, { filtro = 'todos', q = '', solo_varias = '', limite = 300, desde = 0 } = {}) {
@@ -1298,11 +1335,12 @@ export function crearReconteo(jornadaId, { bodega, ubicacion, items, digitadores
 // ubicado: se sugiere trasladar en el TNS desde la bodega donde falta (el
 // sistema tiene de más) hacia la bodega donde sobra (hay más físico).
 // Solo se usan artículos contados; cantidades en unidad menor.
+// Nunca sale un traslado desde ni hacia BODEGAS_DESPACHOS: esa mercancía ya se vendió.
 // ────────────────────────────────────────────────────────────────────────────
-function sugerirTraslados(filas) {
+export function sugerirTraslados(filas) {
   const porArticulo = new Map();
   for (const f of filas) {
-    if (f.diferencia === null || f.diferencia === 0) continue;
+    if (esDeDespachos(f) || f.diferencia === null || f.diferencia === 0) continue;
     if (!porArticulo.has(f.articulo_codigo)) porArticulo.set(f.articulo_codigo, []);
     porArticulo.get(f.articulo_codigo).push(f);
   }
@@ -1392,6 +1430,15 @@ export function exportarCuadreExcel(jornadaId) {
         g.sobrante_unidades, g.faltante_unidades, g.sin_contar
       ])
     ];
+    const despachos = Object.entries(resumen.despachos);
+    if (despachos.length) {
+      hojaResumen.push(
+        [],
+        ['En despachos: mercancía ya facturada que no entra en el cuadre'],
+        ['Bodega', 'Nombre', 'Artículos', 'Unidades contadas', 'Existencia según TNS (debería ser 0)'],
+        ...despachos.map(([b, d]) => [b, nombreBodega[b] || '', d.articulos, d.unidades, d.existencia_tns])
+      );
+    }
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(hojaResumen), 'Resumen');
 
     const hojaDetalle = [
@@ -1400,7 +1447,7 @@ export function exportarCuadreExcel(jornadaId) {
       ...filas.map(f => [
         f.bodega_codigo, f.articulo_codigo, f.descripcion, f.unidad, f.sistema,
         f.conteo ?? '', f.reconteo ?? '', f.final ?? '', f.diferencia ?? '',
-        f.costo, f.valor_diferencia ?? '', f.estado.replace('_', ' ')
+        f.costo, f.valor_diferencia ?? '', f.estado.replaceAll('_', ' ')
       ])
     ];
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(hojaDetalle), 'Detalle');
@@ -1409,14 +1456,16 @@ export function exportarCuadreExcel(jornadaId) {
     const articulos = consolidarPorArticulo(filas)
       .sort((a, b) => Math.abs(b.diferencia_neta ?? 0) - Math.abs(a.diferencia_neta ?? 0));
     const detalleBodegas = (a) => a.bodegas
-      .map(b => `${b.bodega_codigo}: ${b.sistema} → ${b.final ?? 'sin contar'}${b.diferencia ? ` (${b.diferencia > 0 ? '+' : ''}${b.diferencia})` : ''}`)
+      .map(b => (esDeDespachos(b)
+        ? `${b.bodega_codigo}: ${b.final ?? 0} en despachos`
+        : `${b.bodega_codigo}: ${b.sistema} → ${b.final ?? 'sin contar'}${b.diferencia ? ` (${b.diferencia > 0 ? '+' : ''}${b.diferencia})` : ''}`))
       .join('; ');
     const hojaArticulos = [
-      ['Código', 'Descripción', 'Unidad', 'Bodegas', 'Sistema total', 'Contado total', 'Diferencia neta',
+      ['Código', 'Descripción', 'Unidad', 'Bodegas', 'Sistema total', 'Contado total', 'En despachos', 'Diferencia neta',
         'Costo unitario', 'Valor diferencia neta', 'Faltante en bodegas', 'Sobrante en bodegas', 'Estado', 'Sin contar en', 'Detalle por bodega'],
       ...articulos.map(a => [
-        a.articulo_codigo, a.descripcion, a.unidad, a.num_bodegas, a.sistema_total, a.contado_total ?? '',
-        a.diferencia_neta ?? '', a.costo, a.valor_diferencia_neta ?? '', a.faltante_bruto, a.sobrante_bruto, a.estado.replace('_', ' '),
+        a.articulo_codigo, a.descripcion, a.unidad, a.num_bodegas, a.sistema_total, a.contado_total ?? '', a.en_despachos,
+        a.diferencia_neta ?? '', a.costo, a.valor_diferencia_neta ?? '', a.faltante_bruto, a.sobrante_bruto, a.estado.replaceAll('_', ' '),
         a.bodegas_sin_contar.join(', '), detalleBodegas(a)
       ])
     ];

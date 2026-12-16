@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
-import { Loader2, Download, RotateCcw, Search, RefreshCw } from 'lucide-react';
+import { Loader2, Download, RotateCcw, Search, RefreshCw, AlertTriangle } from 'lucide-react';
 import { cuadreApi, formatoCantidad, formatoPesos } from '../services/cuadreApi';
 import EquipoEditor from './EquipoEditor';
 import CuadreArticulos from './CuadreArticulos';
@@ -45,6 +45,7 @@ const FILTROS = [
   { id: 'cuadran', etiqueta: 'Cuadran' },
   { id: 'reconteo', etiqueta: 'En reconteo' },
   { id: 'sin_contar', etiqueta: 'Sin contar' },
+  { id: 'despachos', etiqueta: 'En despachos' },
   { id: 'todos', etiqueta: 'Todos' }
 ];
 
@@ -53,7 +54,8 @@ const ESTADOS = {
   SOBRANTE: { texto: 'Sobrante', clase: 'bg-sky-50 text-sky-700 border-sky-200' },
   FALTANTE: { texto: 'Faltante', clase: 'bg-red-50 text-red-700 border-red-200' },
   PENDIENTE_RECONTEO: { texto: 'En reconteo', clase: 'bg-amber-50 text-amber-800 border-amber-200' },
-  SIN_CONTAR: { texto: 'Sin contar', clase: 'bg-slate-100 text-slate-600 border-slate-200' }
+  SIN_CONTAR: { texto: 'Sin contar', clase: 'bg-slate-100 text-slate-600 border-slate-200' },
+  VENDIDO_EN_BODEGA: { texto: 'En despachos', clase: 'bg-violet-50 text-violet-700 border-violet-200' }
 };
 
 const TAM_PAGINA = 200;
@@ -72,6 +74,18 @@ function CuadrePorBodega({ jornada, bodegas, esAdmin, onAbrirPlanilla, notificar
   const [exportando, setExportando] = useState(false);
 
   const nombreBodega = (c) => bodegas.find(b => b.codigo === c)?.nombre || c;
+  const esDespachos = (c) => Boolean(bodegas.find(b => b.codigo === c)?.despachos);
+
+  // Una bodega de despachos no tiene diferencias: se ajusta el otro filtro para no dejar la lista vacía
+  const chocan = (f, b) => Boolean(b) && f !== 'todos' && (f === 'despachos') !== esDespachos(b);
+  const elegirBodega = (b) => {
+    setBodega(b);
+    if (chocan(filtro, b)) setFiltro(esDespachos(b) ? 'despachos' : 'diferencias');
+  };
+  const elegirFiltro = (f) => {
+    setFiltro(f);
+    if (chocan(f, bodega)) setBodega('');
+  };
 
   useEffect(() => {
     const t = setTimeout(() => setBusqueda(q), 300);
@@ -151,6 +165,8 @@ function CuadrePorBodega({ jornada, bodegas, esAdmin, onAbrirPlanilla, notificar
 
   const t = datos?.resumen.total;
   const resumenBodegas = datos ? Object.entries(datos.resumen.por_bodega) : [];
+  const despachos = Object.entries(datos?.resumen.despachos || {});
+  const despachosConTns = despachos.filter(([, d]) => d.articulos_tns > 0);
 
   return (
     <div className="space-y-4">
@@ -185,9 +201,18 @@ function CuadrePorBodega({ jornada, bodegas, esAdmin, onAbrirPlanilla, notificar
         </div>
       )}
       {t && <AvisoSinCosto cantidad={t.diferencias_sin_costo} />}
+      {despachosConTns.map(([b, d]) => (
+        <p key={b} className="flex items-start gap-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
+          <AlertTriangle className="w-4 h-4 shrink-0" />
+          <span>
+            Existencia en {b} según el TNS: {formatoCantidad(d.existencia_tns)} unidades ({d.articulos_tns.toLocaleString('es-CO')} artículo{d.articulos_tns === 1 ? '' : 's'}).
+            {' '}Debería ser 0, porque lo facturado ya se descontó. No afecta el cuadre, pero revísalo en el TNS.
+          </span>
+        </p>
+      ))}
 
       {/* Resumen por bodega */}
-      {resumenBodegas.length > 0 && (
+      {resumenBodegas.length + despachos.length > 0 && (
         <div className="bg-white border border-slate-200 rounded-2xl overflow-x-auto shadow-sm">
           <table className="w-full text-xs">
             <thead className="bg-slate-50 text-[11px] uppercase text-slate-500">
@@ -205,7 +230,7 @@ function CuadrePorBodega({ jornada, bodegas, esAdmin, onAbrirPlanilla, notificar
             </thead>
             <tbody className="divide-y divide-slate-100">
               {resumenBodegas.map(([b, g]) => (
-                <tr key={b} onClick={() => setBodega(bodega === b ? '' : b)}
+                <tr key={b} onClick={() => elegirBodega(bodega === b ? '' : b)}
                   className={`cursor-pointer hover:bg-slate-50 ${bodega === b ? 'bg-red-50/60' : ''}`}>
                   <td className="px-3 py-2 font-bold text-slate-800">{b} · {nombreBodega(b)}</td>
                   <td className="px-3 py-2 text-right tabular-nums">{g.contados}</td>
@@ -216,6 +241,16 @@ function CuadrePorBodega({ jornada, bodegas, esAdmin, onAbrirPlanilla, notificar
                   <td className="px-3 py-2 text-right tabular-nums whitespace-nowrap text-sky-700">{formatoPesos(g.valor_sobrante)}</td>
                   <td className="px-3 py-2 text-right tabular-nums whitespace-nowrap text-red-700">{formatoPesos(g.valor_faltante)}</td>
                   <td className="px-3 py-2 text-right tabular-nums text-slate-500">{g.sin_contar}</td>
+                </tr>
+              ))}
+              {despachos.map(([b, d]) => (
+                <tr key={b} onClick={() => elegirBodega(bodega === b ? '' : b)}
+                  className={`cursor-pointer hover:bg-violet-50 ${bodega === b ? 'bg-violet-50' : ''}`}>
+                  <td className="px-3 py-2 font-bold text-slate-800">{b} · {nombreBodega(b)}</td>
+                  <td className="px-3 py-2 text-right tabular-nums">{d.articulos}</td>
+                  <td className="px-3 py-2 text-violet-700" colSpan={7}>
+                    <strong className="tabular-nums">{formatoCantidad(d.unidades)}</strong> unidades en despachos: ya están vendidas y no entran en el cuadre
+                  </td>
                 </tr>
               ))}
             </tbody>
@@ -230,14 +265,14 @@ function CuadrePorBodega({ jornada, bodegas, esAdmin, onAbrirPlanilla, notificar
           <input value={q} onChange={e => setQ(e.target.value)} placeholder="Buscar código o descripción..."
             className="w-full h-10 pl-9 pr-3 rounded-xl border border-slate-300 text-sm focus:outline-none focus:ring-2 focus:ring-[#E11D24]" />
         </div>
-        <select value={bodega} onChange={e => setBodega(e.target.value)} className="h-10 px-3 rounded-xl border border-slate-300 text-sm bg-white">
+        <select value={bodega} onChange={e => elegirBodega(e.target.value)} className="h-10 px-3 rounded-xl border border-slate-300 text-sm bg-white">
           <option value="">Todas las bodegas</option>
           {jornada.bodegas.map(b => <option key={b} value={b}>{b} · {nombreBodega(b)}</option>)}
         </select>
       </div>
       <div className="flex flex-wrap gap-1.5">
         {FILTROS.map(f => (
-          <button key={f.id} onClick={() => setFiltro(f.id)}
+          <button key={f.id} onClick={() => elegirFiltro(f.id)}
             className={`px-3 py-1.5 rounded-lg text-xs font-bold ${filtro === f.id ? 'bg-[#E11D24] text-white' : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-50'}`}>
             {f.etiqueta}
           </button>
@@ -281,7 +316,9 @@ function CuadrePorBodega({ jornada, bodegas, esAdmin, onAbrirPlanilla, notificar
       <div className="bg-white border border-slate-200 rounded-2xl overflow-hidden shadow-sm">
         <div className="px-4 py-2.5 border-b border-slate-100 text-sm font-black text-slate-900">
           {datos ? `${datos.total_filas.toLocaleString('es-CO')} artículo(s)` : 'Cargando...'}
-          <span className="ml-2 text-xs font-semibold text-slate-500">ordenados por la diferencia más grande</span>
+          <span className="ml-2 text-xs font-semibold text-slate-500">
+            {filtro === 'despachos' ? 'ya vendidos, por salir: no entran en el cuadre' : 'ordenados por la diferencia más grande'}
+          </span>
         </div>
         {datos && datos.filas.length === 0 && !cargando ? (
           <p className="p-6 text-center text-sm text-slate-500">No hay artículos con este filtro.</p>
@@ -321,7 +358,11 @@ function CuadrePorBodega({ jornada, bodegas, esAdmin, onAbrirPlanilla, notificar
                         <div className="text-xs text-slate-500 truncate max-w-[340px]">{f.descripcion}</div>
                       </td>
                       <td className="px-3 py-2 text-xs font-bold text-slate-700">{f.bodega_codigo}</td>
-                      <td className="px-3 py-2 text-right tabular-nums">{formatoCantidad(f.sistema)}</td>
+                      <td className="px-3 py-2 text-right tabular-nums">
+                        {f.tipo_bodega !== 'DESPACHOS' ? formatoCantidad(f.sistema)
+                          : f.existencia_tns ? <span className="text-amber-700" title="El TNS no debería tener existencias en despachos. No entra en el cuadre.">{formatoCantidad(f.existencia_tns)}</span>
+                            : '—'}
+                      </td>
                       <td className="px-3 py-2 text-right tabular-nums">{formatoCantidad(f.conteo)}</td>
                       <td className="px-3 py-2 text-right tabular-nums">{formatoCantidad(f.reconteo)}</td>
                       <td className={`px-3 py-2 text-right tabular-nums font-black ${f.diferencia > 0 ? 'text-sky-700' : f.diferencia < 0 ? 'text-red-700' : 'text-slate-700'}`}>
