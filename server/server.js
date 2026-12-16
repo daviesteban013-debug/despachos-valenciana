@@ -56,6 +56,7 @@ import {
   actualizarPreferenciasController
 } from './controllers/usuarioController.js';
 import { inicializarTablaUsuarioPerfil, obtenerOCrearPerfil } from './services/usuarioService.js';
+import { crearSesion } from './services/sesionService.js';
 import { inicializarTablasCuadre } from './services/cuadreService.js';
 import * as cuadre from './controllers/cuadreController.js';
 
@@ -204,8 +205,12 @@ app.get('/api/health', (req, res) => {
 // ──────────────────────────────────────────────────────────────────────────────
 app.use('/api', requireWmsAuth);
 
-// Verificación de credenciales / sesión del usuario autenticado
+// Verificación de credenciales / sesión del usuario autenticado.
+// Cambia el token de Google (1 hora) por la sesión propia de 12 horas, o `sesion: null` si no hay
+// SESSION_SECRET. Una sesión propia no sirve para pedir otra: así ninguna se alarga sin pasar por Google.
 app.get('/api/auth/verify', async (req, res) => {
+  const sesion = req.sesionWms.conGoogle ? crearSesion(req.user) : null;
+  res.set('Cache-Control', 'no-store');
   try {
     const perfil = await obtenerOCrearPerfil({
       email: req.user.email,
@@ -215,6 +220,7 @@ app.get('/api/auth/verify', async (req, res) => {
 
     res.json({
       ok: true,
+      sesion,
       user: {
         name: req.user.name,
         email: req.user.email,
@@ -227,6 +233,7 @@ app.get('/api/auth/verify', async (req, res) => {
     console.warn('[AUTH] Error obteniendo perfil en /api/auth/verify (usando fallback seguro):', error.message);
     res.json({
       ok: true,
+      sesion,
       user: {
         name: req.user.name,
         email: req.user.email,

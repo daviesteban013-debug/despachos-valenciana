@@ -6,7 +6,7 @@ import {
   INITIAL_DEVOLUCIONES
 } from '../data/mockData';
 import { FLOTA_VEHICULOS } from '../data/flota';
-import { jwtDecode } from 'jwt-decode';
+import { tokenVigente, cerrarSesionVencida } from '../utils/sesion';
 const API_URL = import.meta.env.VITE_API_URL || '';
 const WmsContext = createContext(null);
 
@@ -22,30 +22,8 @@ const initAudioContext = () => {
   return globalAudioContext;
 };
 
-const getGoogleToken = () => {
-  try {
-    const u = JSON.parse(localStorage.getItem('wms_google_user'));
-    if (!u) return null;
-    const token = u.token || u.credential;
-    if (!token) return null;
-
-    // Validar que el token no haya expirado
-    const decoded = jwtDecode(token);
-    const nowSec = Math.floor(Date.now() / 1000);
-    if (decoded.exp && decoded.exp < nowSec) {
-      console.warn('[AUTH] Token expirado detectado en getGoogleToken. Limpiando sesión.');
-      localStorage.removeItem('wms_google_user');
-      return null;
-    }
-
-    return token;
-  } catch (e) {
-    return null;
-  }
-};
-
 const apiFetch = async (url, options = {}) => {
-  const token = getGoogleToken();
+  const token = tokenVigente();
   const headers = {
     ...options.headers,
     ...(token && { Authorization: `Bearer ${token}` })
@@ -54,11 +32,7 @@ const apiFetch = async (url, options = {}) => {
   
   if (response.status === 401) {
     // Token inválido o expirado: limpiar sesión sin recargar abruptamente la página
-    const wasLoggedIn = !!localStorage.getItem('wms_google_user');
-    if (wasLoggedIn) {
-      localStorage.removeItem('wms_google_user');
-      window.dispatchEvent(new CustomEvent('wms:auth-expired'));
-    }
+    cerrarSesionVencida();
   }
 
   if (response.status === 403) {
@@ -108,7 +82,7 @@ export function WmsProvider({ children }) {
 
   // Fetch initial despachos from backend
   const fetchDespachos = useCallback(async () => {
-    if (!getGoogleToken()) return;
+    if (!tokenVigente()) return;
     try {
       const res = await apiFetch(`${API_URL}/api/despachos`);
       if (res.ok) {
@@ -147,7 +121,7 @@ export function WmsProvider({ children }) {
   const [devoluciones, setDevoluciones] = useState([]);
 
   const fetchDevoluciones = useCallback(async () => {
-    if (!getGoogleToken()) return;
+    if (!tokenVigente()) return;
     try {
       const res = await apiFetch(`${API_URL}/api/devoluciones`);
       if (res.ok) {
@@ -162,7 +136,7 @@ export function WmsProvider({ children }) {
   const [flotaVehiculos, setFlotaVehiculos] = useState(FLOTA_VEHICULOS);
 
   const fetchVehiculos = useCallback(async () => {
-    if (!getGoogleToken()) return;
+    if (!tokenVigente()) return;
     try {
       const res = await apiFetch(`${API_URL}/api/vehiculos`);
       if (res.ok) {
@@ -225,7 +199,7 @@ export function WmsProvider({ children }) {
   const [userDraft, setUserDraft] = useState(null);
 
   const fetchUserProfile = useCallback(async () => {
-    if (!getGoogleToken()) return;
+    if (!tokenVigente()) return;
     try {
       const res = await apiFetch(`${API_URL}/api/usuario/perfil`);
       if (res.ok) {
@@ -247,7 +221,7 @@ export function WmsProvider({ children }) {
 
   const guardarBorradorDespacho = useCallback(async (borrador) => {
     setUserDraft(borrador);
-    if (!getGoogleToken()) return;
+    if (!tokenVigente()) return;
     try {
       await apiFetch(`${API_URL}/api/usuario/borrador`, {
         method: 'PUT',
@@ -261,7 +235,7 @@ export function WmsProvider({ children }) {
 
   const descartarBorradorDespacho = useCallback(async () => {
     setUserDraft(null);
-    if (!getGoogleToken()) return;
+    if (!tokenVigente()) return;
     try {
       await apiFetch(`${API_URL}/api/usuario/borrador`, {
         method: 'DELETE'
@@ -273,7 +247,7 @@ export function WmsProvider({ children }) {
 
   const actualizarPreferenciasUsuario = useCallback(async (nuevasPrefs) => {
     setUserPreferences(prev => ({ ...prev, ...nuevasPrefs }));
-    if (!getGoogleToken()) return;
+    if (!tokenVigente()) return;
     try {
       const res = await apiFetch(`${API_URL}/api/usuario/preferencias`, {
         method: 'PATCH',
@@ -296,7 +270,7 @@ export function WmsProvider({ children }) {
   // 2. Orden marcada DESPACHADO localmente → PATCH (idempotente: no duplica la fila del Excel).
   // Un rechazo 4xx detiene los reintentos de esa orden (RECHAZADO) en lugar de repetir para siempre.
   const reintentarDespachosPendientes = useCallback(async () => {
-    if (retryingRef.current || !getGoogleToken()) return;
+    if (retryingRef.current || !tokenVigente()) return;
     const pendientes = despachosRef.current.filter(d => d._sync_status === 'PENDIENTE_DE_SYNC');
     if (pendientes.length === 0) return;
 

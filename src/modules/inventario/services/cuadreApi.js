@@ -1,28 +1,12 @@
-import { jwtDecode } from 'jwt-decode';
+import { tokenVigente, cerrarSesionVencida } from '../../../utils/sesion';
 
 // Cliente HTTP del módulo Cuadre de Inventario.
 // Sin datos de respaldo: si el servidor falla, se lanza el error para mostrarlo.
 const API_BASE = `${import.meta.env.VITE_API_URL || ''}/api`;
 const API = `${API_BASE}/cuadre`;
 
-function token() {
-  try {
-    const u = JSON.parse(localStorage.getItem('wms_google_user'));
-    const t = u?.token || u?.credential;
-    if (!t) return null;
-    const { exp } = jwtDecode(t);
-    if (exp && exp < Math.floor(Date.now() / 1000)) {
-      localStorage.removeItem('wms_google_user');
-      return null;
-    }
-    return t;
-  } catch {
-    return null;
-  }
-}
-
 async function pedir(ruta, { method = 'GET', body, form, base = API } = {}) {
-  const t = token();
+  const t = tokenVigente();
   const headers = {};
   if (t) headers.Authorization = `Bearer ${t}`;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
@@ -39,10 +23,7 @@ async function pedir(ruta, { method = 'GET', body, form, base = API } = {}) {
   }
 
   if (res.status === 401) {
-    if (localStorage.getItem('wms_google_user')) {
-      localStorage.removeItem('wms_google_user');
-      window.dispatchEvent(new CustomEvent('wms:auth-expired'));
-    }
+    cerrarSesionVencida();
     throw new Error('Tu sesión expiró. Vuelve a iniciar sesión.');
   }
   if (!res.ok) {

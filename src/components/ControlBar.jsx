@@ -10,6 +10,7 @@ import {
   Truck
 } from 'lucide-react';
 import AddVehicleModal from './AddVehicleModal';
+import { tokenVigente, cerrarSesionVencida } from '../utils/sesion';
 
 const CARRIERS = ['TODAS', 'Flota Propia', 'Cliente Retira'];
 
@@ -40,29 +41,6 @@ export default function ControlBar({ compact = false }) {
 
   const API_URL = import.meta.env.VITE_API_URL || '';
 
-  // Lee el token de Google almacenado en sesión, validando expiración
-  const getGoogleToken = () => {
-    try {
-      const u = JSON.parse(localStorage.getItem('wms_google_user'));
-      if (!u) return null;
-      const token = u.token || u.credential;
-      if (!token) return null;
-
-      // Decodificar sin importar lib adicional (ya está en el bundle)
-      const parts = token.split('.');
-      if (parts.length === 3) {
-        const payload = JSON.parse(atob(parts[1]));
-        if (payload.exp && payload.exp < Math.floor(Date.now() / 1000)) {
-          localStorage.removeItem('wms_google_user');
-          return null;
-        }
-      }
-      return token;
-    } catch (_) {
-      return null;
-    }
-  };
-
   const hasActiveFilters = selectedCarrier !== 'TODAS';
 
   const handleClearFilters = () => {
@@ -77,7 +55,7 @@ export default function ControlBar({ compact = false }) {
     setKardexCargando(true);
     setKardexStats(null);
     try {
-      const token = getGoogleToken();
+      const token = tokenVigente();
       const formData = new FormData();
       formData.append('archivo', file);
       const res = await fetch(`${API_URL}/api/kardex/importar`, {
@@ -87,9 +65,8 @@ export default function ControlBar({ compact = false }) {
       });
 
       if (res.status === 401) {
-        // Sesión expirada: limpiar y recargar
-        localStorage.removeItem('wms_google_user');
-        window.location.reload();
+        // Sesión vencida: mostrar el login
+        cerrarSesionVencida();
         return;
       }
       if (res.status === 403) {

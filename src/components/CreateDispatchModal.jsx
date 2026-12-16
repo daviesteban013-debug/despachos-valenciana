@@ -15,30 +15,14 @@ import {
   facturaDesdeKardex
 } from '../utils/factura';
 import AddVehicleModal from './AddVehicleModal';
+import { tokenVigente } from '../utils/sesion';
 
 const API_URL = import.meta.env.VITE_API_URL || '';
 
-// Lee el token Google de sesión para adjuntar en llamadas al kardex
+// Token de la sesión para adjuntar en llamadas al kardex
 function getKardexAuthHeaders() {
-  try {
-    const u = JSON.parse(localStorage.getItem('wms_google_user'));
-    if (!u) return {};
-    const token = u.token || u.credential;
-    if (!token) return {};
-
-    // Validar expiración del JWT
-    const parts = token.split('.');
-    if (parts.length === 3) {
-      const payload = JSON.parse(atob(parts[1]));
-      if (payload.exp && payload.exp < Math.floor(Date.now() / 1000)) {
-        localStorage.removeItem('wms_google_user');
-        return {};
-      }
-    }
-    return { Authorization: `Bearer ${token}` };
-  } catch (_) {
-    return {};
-  }
+  const token = tokenVigente();
+  return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
 const BODEGAS_SALIDA = [
