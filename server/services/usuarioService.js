@@ -2,13 +2,11 @@ import { getDbClient } from '../config/db.js';
 
 /**
  * Inicializa la tabla usuario_perfil en PostgreSQL si no existe.
+ * Devuelve si quedó lista (ver tablasService.js).
  */
 export async function inicializarTablaUsuarioPerfil() {
   const client = await getDbClient();
-  if (!client) {
-    console.warn('[USUARIO] PostgreSQL no disponible al iniciar. Se omitió inicialización de usuario_perfil.');
-    return;
-  }
+  if (!client) return false;
 
   try {
     await client.query(`
@@ -23,8 +21,7 @@ export async function inicializarTablaUsuarioPerfil() {
       );
     `);
     console.log('✅ Tabla usuario_perfil verificada/inicializada en PostgreSQL.');
-  } catch (err) {
-    console.error('[USUARIO] Error inicializando tabla usuario_perfil:', err.message);
+    return true;
   } finally {
     client.release();
   }

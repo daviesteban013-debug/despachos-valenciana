@@ -58,16 +58,19 @@ import {
 import { inicializarTablaUsuarioPerfil, obtenerOCrearPerfil } from './services/usuarioService.js';
 import { crearSesion } from './services/sesionService.js';
 import { inicializarTablasCuadre } from './services/cuadreService.js';
+import { prepararTablas } from './services/tablasService.js';
 import * as cuadre from './controllers/cuadreController.js';
 
 dotenv.config();
 
-// Inicialización de esquemas persistentes
-inicializarTablaVehiculos();
-inicializarTablaUsuarioPerfil();
-inicializarColumnasDespachos();
-inicializarTablasCuadre();
-inicializarUsuariosAutorizados();
+// Inicialización de esquemas persistentes. Si la base no responde, se reintenta hasta que responda.
+prepararTablas([
+  { nombre: 'vehiculos', preparar: inicializarTablaVehiculos },
+  { nombre: 'usuario_perfil', preparar: inicializarTablaUsuarioPerfil },
+  { nombre: 'columnas de despachos', preparar: inicializarColumnasDespachos },
+  { nombre: 'cuadre_*', preparar: inicializarTablasCuadre }
+]);
+inicializarUsuariosAutorizados(); // esta reintenta por su cuenta: además relee la lista cada minuto
 
 // ──────────────────────────────────────────────────────────────────────────────
 // CORS: leer orígenes desde env. En desarrollo se agrega localhost:5173.
@@ -370,7 +373,6 @@ if (process.env.NODE_ENV !== 'test') {
     console.log(`📡 Endpoints WMS Seguros en http://localhost:${PORT}/api/despachos`);
     console.log(`🔒 CORS Origins: ${allowedOrigins.join(', ') || '(ninguno en producción)'}`);
     console.log(`🔒 Admin Emails configurados: ${adminEmailsConfigurados()}`);
-    inicializarTablaVehiculos().catch(e => console.warn('[VEHICULOS] Init warning:', e.message));
   });
 }
 
