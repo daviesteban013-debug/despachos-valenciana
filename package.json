@@ -8,6 +8,7 @@
     "start": "node server/server.js",
     "server": "node server/server.js",
     "test:concurrencia": "node server/tests/concurrencia.test.js",
+    "test:cuadre": "node --test server/tests/cuadre.test.js",
     "build": "vite build",
     "preview": "vite preview"
   },

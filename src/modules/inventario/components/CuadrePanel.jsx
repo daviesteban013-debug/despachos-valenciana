@@ -1,8 +1,9 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { Loader2, Download, RotateCcw, Search, RefreshCw } from 'lucide-react';
-import { cuadreApi, formatoCantidad } from '../services/cuadreApi';
+import { cuadreApi, formatoCantidad, formatoPesos } from '../services/cuadreApi';
 import EquipoEditor from './EquipoEditor';
 import CuadreArticulos from './CuadreArticulos';
+import AvisoSinCosto from './AvisoSinCosto';
 
 const CLAVE_VISTA = 'cuadre_vista';
 
@@ -170,7 +171,7 @@ function CuadrePorBodega({ jornada, bodegas, esAdmin, onAbrirPlanilla, notificar
 
       {/* Indicadores */}
       {t && (
-        <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
+        <div className="grid grid-cols-2 lg:grid-cols-5 gap-2">
           <Indicador titulo="Exactitud del sistema" valor={t.exactitud_pct === null ? '—' : `${t.exactitud_pct}%`} destacado />
           <Indicador titulo="Artículos contados" valor={t.contados.toLocaleString('es-CO')} />
           <Indicador titulo="Cuadran exacto" valor={t.cuadran.toLocaleString('es-CO')} color="text-emerald-700" />
@@ -179,8 +180,11 @@ function CuadrePorBodega({ jornada, bodegas, esAdmin, onAbrirPlanilla, notificar
           <Indicador titulo="Faltante (unid.)" valor={formatoCantidad(t.faltante_unidades)} color="text-red-700" />
           <Indicador titulo="En reconteo" valor={t.pendientes_reconteo.toLocaleString('es-CO')} color="text-amber-700" />
           <Indicador titulo="Sin contar" valor={t.sin_contar.toLocaleString('es-CO')} color="text-slate-500" />
+          <Indicador titulo="Sobrante en pesos" valor={formatoPesos(t.valor_sobrante)} color="text-sky-700" />
+          <Indicador titulo="Faltante en pesos" valor={formatoPesos(t.valor_faltante)} color="text-red-700" />
         </div>
       )}
+      {t && <AvisoSinCosto cantidad={t.diferencias_sin_costo} />}
 
       {/* Resumen por bodega */}
       {resumenBodegas.length > 0 && (
@@ -194,6 +198,8 @@ function CuadrePorBodega({ jornada, bodegas, esAdmin, onAbrirPlanilla, notificar
                 <th className="px-3 py-2 text-right">Con dif.</th>
                 <th className="px-3 py-2 text-right">Sobrante</th>
                 <th className="px-3 py-2 text-right">Faltante</th>
+                <th className="px-3 py-2 text-right">Sobrante $</th>
+                <th className="px-3 py-2 text-right">Faltante $</th>
                 <th className="px-3 py-2 text-right">Sin contar</th>
               </tr>
             </thead>
@@ -207,6 +213,8 @@ function CuadrePorBodega({ jornada, bodegas, esAdmin, onAbrirPlanilla, notificar
                   <td className="px-3 py-2 text-right tabular-nums text-red-700">{g.con_diferencia}</td>
                   <td className="px-3 py-2 text-right tabular-nums text-sky-700">{formatoCantidad(g.sobrante_unidades)}</td>
                   <td className="px-3 py-2 text-right tabular-nums text-red-700">{formatoCantidad(g.faltante_unidades)}</td>
+                  <td className="px-3 py-2 text-right tabular-nums whitespace-nowrap text-sky-700">{formatoPesos(g.valor_sobrante)}</td>
+                  <td className="px-3 py-2 text-right tabular-nums whitespace-nowrap text-red-700">{formatoPesos(g.valor_faltante)}</td>
                   <td className="px-3 py-2 text-right tabular-nums text-slate-500">{g.sin_contar}</td>
                 </tr>
               ))}
@@ -293,6 +301,7 @@ function CuadrePorBodega({ jornada, bodegas, esAdmin, onAbrirPlanilla, notificar
                   <th className="px-3 py-2 text-right">Conteo</th>
                   <th className="px-3 py-2 text-right">Reconteo</th>
                   <th className="px-3 py-2 text-right">Diferencia</th>
+                  <th className="px-3 py-2 text-right">Valor</th>
                   <th className="px-3 py-2 text-left">Estado</th>
                 </tr>
               </thead>
@@ -318,6 +327,9 @@ function CuadrePorBodega({ jornada, bodegas, esAdmin, onAbrirPlanilla, notificar
                       <td className={`px-3 py-2 text-right tabular-nums font-black ${f.diferencia > 0 ? 'text-sky-700' : f.diferencia < 0 ? 'text-red-700' : 'text-slate-700'}`}>
                         {f.diferencia === null ? '—' : `${f.diferencia > 0 ? '+' : ''}${formatoCantidad(f.diferencia)}`}
                         <span className="ml-1 text-[10px] font-semibold text-slate-400">{f.unidad}</span>
+                      </td>
+                      <td className="px-3 py-2 text-right tabular-nums whitespace-nowrap" title={f.costo ? `Costo unitario: ${formatoPesos(f.costo)}` : undefined}>
+                        {f.diferencia && !f.costo ? <span className="text-xs text-amber-700">Sin costo</span> : formatoPesos(f.valor_diferencia)}
                       </td>
                       <td className="px-3 py-2">
                         <span className={`px-2 py-0.5 rounded-md text-[11px] font-bold border whitespace-nowrap ${est.clase}`}>{est.texto}</span>

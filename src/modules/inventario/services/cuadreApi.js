@@ -114,3 +114,9 @@ export const usuariosApi = {
 /** Formato de cantidades: hasta 4 decimales, separador colombiano. */
 export const formatoCantidad = (n) =>
   n === null || n === undefined ? '—' : Number(n).toLocaleString('es-CO', { maximumFractionDigits: 4 });
+
+/** Pesos colombianos, sin decimales. */
+export const formatoPesos = (n) =>
+  n === null || n === undefined ? '—' : Number(n).toLocaleString('es-CO', {
+    style: 'currency', currency: 'COP', minimumFractionDigits: 0, maximumFractionDigits: 0
+  });

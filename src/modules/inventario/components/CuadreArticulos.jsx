@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Loader2, Search, RefreshCw, ChevronDown, ChevronUp, Download } from 'lucide-react';
-import { cuadreApi, formatoCantidad } from '../services/cuadreApi';
+import { cuadreApi, formatoCantidad, formatoPesos } from '../services/cuadreApi';
+import AvisoSinCosto from './AvisoSinCosto';
 
 const FILTROS = [
   { id: 'diferencias', etiqueta: 'Con diferencia neta' },
@@ -100,15 +101,18 @@ export default function CuadreArticulos({ jornada, bodegas, notificar }) {
       </div>
 
       {r && (
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-2">
           <Indicador titulo="Faltante neto total" valor={formatoCantidad(r.faltante_neto_total)} color="text-red-700" destacado />
           <Indicador titulo="Sobrante neto total" valor={formatoCantidad(r.sobrante_neto_total)} color="text-sky-700" />
+          <Indicador titulo="Faltante neto en pesos" valor={formatoPesos(r.valor_faltante)} color="text-red-700" />
+          <Indicador titulo="Sobrante neto en pesos" valor={formatoPesos(r.valor_sobrante)} color="text-sky-700" />
           <Indicador titulo="Artículos con faltante" valor={r.con_faltante.toLocaleString('es-CO')} color="text-red-700" />
           <Indicador titulo="En varias bodegas" valor={r.en_varias_bodegas.toLocaleString('es-CO')} />
           <Indicador titulo="Compensados entre bodegas" valor={r.compensados.toLocaleString('es-CO')} color="text-amber-700" />
           <Indicador titulo="Exactitud por artículo" valor={r.exactitud_pct === null ? '—' : `${r.exactitud_pct}%`} />
         </div>
       )}
+      {r && <AvisoSinCosto cantidad={r.diferencias_sin_costo} />}
 
       <div className="flex flex-col sm:flex-row gap-2">
         <div className="relative flex-1">
@@ -166,6 +170,12 @@ export default function CuadreArticulos({ jornada, bodegas, notificar }) {
                           <div className={`font-black tabular-nums ${a.diferencia_neta > 0 ? 'text-sky-700' : a.diferencia_neta < 0 ? 'text-red-700' : 'text-slate-700'}`}>
                             {a.diferencia_neta === null ? '—' : `${signo(a.diferencia_neta)}${formatoCantidad(a.diferencia_neta)}`}
                           </div>
+                          {Boolean(a.diferencia_neta) && (
+                            <div className={`text-[11px] tabular-nums whitespace-nowrap ${a.costo ? 'text-slate-500' : 'text-amber-700'}`}
+                              title={a.costo ? `Costo unitario: ${formatoPesos(a.costo)}` : undefined}>
+                              {a.costo ? formatoPesos(a.valor_diferencia_neta) : 'Sin costo'}
+                            </div>
+                          )}
                         </div>
                       </div>
                       {expandido ? <ChevronUp className="w-4 h-4 text-slate-400 shrink-0 mt-1" /> : <ChevronDown className="w-4 h-4 text-slate-400 shrink-0 mt-1" />}
