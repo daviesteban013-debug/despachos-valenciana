@@ -22,8 +22,9 @@ export function tokenGoogle(email, datos = {}) {
 
 /** Contenido de la tabla usuarios_autorizados: email → rol */
 export const usuarios = new Map();
-const clienteEnMemoria = {
-  async query(sql, parametros = []) {
+export const clienteEnMemoria = {
+  async query(consulta, parametros = []) {
+    const sql = consulta.text ?? consulta;
     if (/SELECT LOWER\(email\)/.test(sql)) {
       return { rows: [...usuarios].map(([email, rol]) => ({ email, rol })) };
     }
@@ -35,8 +36,11 @@ const clienteEnMemoria = {
   release() {}
 };
 
-/** Fija el entorno, importa el servidor y lo deja escuchando. El .env no reemplaza lo ya definido. */
-export async function levantar({ secreto }) {
+/**
+ * Fija el entorno, importa el servidor y lo deja escuchando. El .env no reemplaza lo ya definido.
+ * `conectar` hace de base de datos: entrega un cliente, falla o no responde.
+ */
+export async function levantar({ secreto, conectar = async () => clienteEnMemoria }) {
   Object.assign(process.env, {
     DATABASE_URL: 'postgres://nadie:nada@127.0.0.1:1/sin_base',
     NODE_ENV: 'test',
@@ -48,7 +52,7 @@ export async function levantar({ secreto }) {
     SESSION_SECRET: secreto
   });
   for (const m of ['log', 'info', 'warn', 'error']) mock.method(console, m, () => {});
-  mock.method(pg.Pool.prototype, 'connect', async () => clienteEnMemoria);
+  mock.method(pg.Pool.prototype, 'connect', conectar);
   mock.method(OAuth2Client.prototype, 'getFederatedSignonCertsAsync', async () => ({
     certs: { k1: google.publicKey.export({ type: 'spki', format: 'pem' }) }
   }));

@@ -35,68 +35,87 @@ const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || '')
 export const ROLES_USUARIO = ['DIGITADOR', 'ADMIN'];
 
 let usuariosBaseDatos = new Map(); // email → rol
+let listaLeida = false;      // si la lista se ha leído alguna vez desde que arrancó el servidor
+let tablaPreparada = false;
 const REFRESCO_USUARIOS_MS = 60 * 1000;
+const REINTENTO_ARRANQUE_MS = 3 * 1000; // mientras la lista no se haya leído ninguna vez
+const LIMITE_CONSULTA_MS = 10 * 1000;   // una consulta sin respuesta no puede detener los reintentos
+
+/**
+ * Presta a `fn` una conexión para consultar usuarios_autorizados. Nunca lanza: si falla, avisa,
+ * descarta la conexión (una consulta sin respuesta la deja ocupada) y devuelve false.
+ */
+async function conConexion(tarea, fn) {
+  const db = await getDbClient();
+  if (!db) return false;
+  let fallo;
+  try {
+    await fn((text) => db.query({ text, query_timeout: LIMITE_CONSULTA_MS }));
+  } catch (err) {
+    fallo = err;
+    console.error(`[wmsAuth] No se pudo ${tarea} usuarios_autorizados:`, err.message);
+  } finally {
+    db.release(fallo);
+  }
+  return !fallo;
+}
 
 /** Relee la tabla usuarios_autorizados (también se llama tras cada cambio desde la app). */
 export async function recargarUsuariosAutorizados() {
-  const db = await getDbClient();
-  if (!db) return;
-  try {
-    const { rows } = await db.query('SELECT LOWER(email) AS email, rol FROM usuarios_autorizados');
+  await conConexion('leer', async (consultar) => {
+    const { rows } = await consultar('SELECT LOWER(email) AS email, rol FROM usuarios_autorizados');
     usuariosBaseDatos = new Map(rows.map(r => [r.email, r.rol]));
-  } catch (err) {
-    console.warn('[wmsAuth] No se pudo leer usuarios_autorizados:', err.message);
-  } finally {
-    db.release();
-  }
+    if (listaLeida) return;
+    listaLeida = true;
+    const admins = rows.filter(r => r.rol === 'ADMIN').length;
+    console.log(`✅ Usuarios en la base: ${rows.length} (${admins} admin). ADMIN_EMAILS: ${ADMIN_EMAILS.length}.`);
+  });
 }
 
 /**
- * Crea la tabla usuarios_autorizados si no existe, pasa a ella los admins de la
- * tabla anterior usuarios_admin (si existe) y la relee cada minuto.
+ * Crea la tabla usuarios_autorizados si no existe y pasa a ella los admins de la tabla anterior
+ * usuarios_admin (si existe). Devuelve si quedó lista.
+ */
+const prepararTabla = () => conConexion('preparar', async (consultar) => {
+  await consultar(`
+    CREATE TABLE IF NOT EXISTS usuarios_autorizados (
+      email VARCHAR(255) PRIMARY KEY,
+      rol VARCHAR(10) NOT NULL DEFAULT 'DIGITADOR',
+      agregado_por VARCHAR(255),
+      agregado_en TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      actualizado_por VARCHAR(255),
+      actualizado_en TIMESTAMPTZ
+    )
+  `);
+  // El rol CONTADOR pasó a llamarse DIGITADOR (quien registra en la app)
+  await consultar(`
+    ALTER TABLE usuarios_autorizados DROP CONSTRAINT IF EXISTS usuarios_autorizados_rol_check;
+    UPDATE usuarios_autorizados SET rol = 'DIGITADOR' WHERE rol = 'CONTADOR';
+    ALTER TABLE usuarios_autorizados ALTER COLUMN rol SET DEFAULT 'DIGITADOR';
+    ALTER TABLE usuarios_autorizados ADD CONSTRAINT usuarios_autorizados_rol_check CHECK (rol IN ('DIGITADOR', 'ADMIN'));
+  `);
+  const { rows } = await consultar("SELECT to_regclass('public.usuarios_admin') IS NOT NULL AS existe");
+  if (rows[0]?.existe) {
+    const { rowCount } = await consultar(`
+      INSERT INTO usuarios_autorizados (email, rol, agregado_por, agregado_en)
+      SELECT LOWER(email), 'ADMIN', 'migración usuarios_admin', agregado_en FROM usuarios_admin
+      ON CONFLICT (email) DO NOTHING
+    `);
+    if (rowCount > 0) console.log(`[wmsAuth] ${rowCount} admin(s) pasados de usuarios_admin a usuarios_autorizados.`);
+  }
+});
+
+/**
+ * Prepara la tabla, lee la lista y queda repitiéndose: cada minuto o, mientras la lista no se haya
+ * leído ninguna vez (base dormida o caída al arrancar), cada pocos segundos.
  */
 export async function inicializarUsuariosAutorizados() {
-  const db = await getDbClient();
-  if (!db) {
-    console.warn('[wmsAuth] PostgreSQL no disponible: solo se usarán las variables de entorno.');
-    return;
-  }
-  try {
-    await db.query(`
-      CREATE TABLE IF NOT EXISTS usuarios_autorizados (
-        email VARCHAR(255) PRIMARY KEY,
-        rol VARCHAR(10) NOT NULL DEFAULT 'DIGITADOR',
-        agregado_por VARCHAR(255),
-        agregado_en TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-        actualizado_por VARCHAR(255),
-        actualizado_en TIMESTAMPTZ
-      )
-    `);
-    // El rol CONTADOR pasó a llamarse DIGITADOR (quien registra en la app)
-    await db.query(`
-      ALTER TABLE usuarios_autorizados DROP CONSTRAINT IF EXISTS usuarios_autorizados_rol_check;
-      UPDATE usuarios_autorizados SET rol = 'DIGITADOR' WHERE rol = 'CONTADOR';
-      ALTER TABLE usuarios_autorizados ALTER COLUMN rol SET DEFAULT 'DIGITADOR';
-      ALTER TABLE usuarios_autorizados ADD CONSTRAINT usuarios_autorizados_rol_check CHECK (rol IN ('DIGITADOR', 'ADMIN'));
-    `);
-    const { rows } = await db.query("SELECT to_regclass('public.usuarios_admin') IS NOT NULL AS existe");
-    if (rows[0]?.existe) {
-      const { rowCount } = await db.query(`
-        INSERT INTO usuarios_autorizados (email, rol, agregado_por, agregado_en)
-        SELECT LOWER(email), 'ADMIN', 'migración usuarios_admin', agregado_en FROM usuarios_admin
-        ON CONFLICT (email) DO NOTHING
-      `);
-      if (rowCount > 0) console.log(`[wmsAuth] ${rowCount} admin(s) pasados de usuarios_admin a usuarios_autorizados.`);
-    }
-  } catch (err) {
-    console.error('[wmsAuth] Error preparando usuarios_autorizados:', err.message);
-  } finally {
-    db.release();
-  }
+  if (!tablaPreparada) tablaPreparada = await prepararTabla();
   await recargarUsuariosAutorizados();
-  const admins = [...usuariosBaseDatos.values()].filter(r => r === 'ADMIN').length;
-  console.log(`✅ Usuarios en la base: ${usuariosBaseDatos.size} (${admins} admin). ADMIN_EMAILS: ${ADMIN_EMAILS.length}.`);
-  setInterval(recargarUsuariosAutorizados, REFRESCO_USUARIOS_MS).unref();
+  if (!listaLeida) {
+    console.warn('[wmsAuth] Aún sin la lista de usuarios: solo entran las cuentas de las variables de entorno. Se reintenta.');
+  }
+  setTimeout(inicializarUsuariosAutorizados, listaLeida ? REFRESCO_USUARIOS_MS : REINTENTO_ARRANQUE_MS).unref();
 }
 
 export const adminEmailsConfigurados = () => new Set([
@@ -206,6 +225,19 @@ async function verificarSesion(req) {
     // 2. Validar autorización (dominio/whitelist) en cada petición: quitar a alguien de la lista le
     //    corta el acceso aunque su sesión siga vigente
     if (!emailAutorizado(email)) {
+      // Sin haber leído la lista no se sabe si está en ella: ni se le da acceso ni se le dice que no lo tiene
+      if (!listaLeida) {
+        return {
+          status: 503,
+          body: {
+            error:
+              'El servidor está arrancando y todavía no puede comprobar tu cuenta. ' +
+              'Espera unos segundos e intenta de nuevo.',
+            codigo: 'ARRANCANDO' // la app lo usa para reintentar sola (cuadreApi.js)
+          },
+          registrar: () => console.warn(`[wmsAuth] Lista de usuarios sin leer (503) a: ${email}`)
+        };
+      }
       return {
         status: 403,
         body: {

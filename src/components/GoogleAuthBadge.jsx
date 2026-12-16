@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { GoogleLogin, googleLogout } from '@react-oauth/google';
 import { jwtDecode } from 'jwt-decode';
-import { LogOut, ShieldX } from 'lucide-react';
+import { Loader2, LogOut, ShieldX } from 'lucide-react';
 import { guardarSesion, borrarSesion } from '../utils/sesion';
 
 const API_URL = import.meta.env.VITE_API_URL || '';
@@ -14,10 +14,13 @@ const API_URL = import.meta.env.VITE_API_URL || '';
 const HINT_DOMAIN = import.meta.env.VITE_GOOGLE_ALLOWED_DOMAIN || undefined;
 
 export default function GoogleAuthBadge({ user, setUser }) {
-  const [authError, setAuthError] = useState(null); // null | '401' | '403'
+  const [authError, setAuthError] = useState(null); // null | '401' | '403' | '503'
+  const [credencial, setCredencial] = useState(null); // la de Google, por si hay que volver a comprobarla
+  const [reintentando, setReintentando] = useState(false);
 
   const handleSuccess = async (credentialResponse) => {
     setAuthError(null);
+    setCredencial(credentialResponse);
     try {
       const decoded = jwtDecode(credentialResponse.credential);
 
@@ -39,6 +42,12 @@ export default function GoogleAuthBadge({ user, setUser }) {
       if (res.status === 403) {
         // Cuenta de Google válida pero no autorizada por el administrador
         setAuthError('403');
+        return;
+      }
+
+      if (res.status >= 500) {
+        // Servidor arrancando (o su base): no dice nada de la cuenta ni del token
+        setAuthError('503');
         return;
       }
 
@@ -72,6 +81,12 @@ export default function GoogleAuthBadge({ user, setUser }) {
     }
   };
 
+  const handleReintentar = async () => {
+    setReintentando(true);
+    await handleSuccess(credencial);
+    setReintentando(false);
+  };
+
   const handleError = () => {
     console.warn('[AUTH] Google Sign-In prompt cerrado o no completado.');
   };
@@ -102,6 +117,28 @@ export default function GoogleAuthBadge({ user, setUser }) {
           className="mt-1 h-9 px-4 rounded-xl bg-slate-100 border border-slate-200 text-slate-700 text-sm font-bold hover:bg-slate-200 transition-all active:scale-95"
         >
           Intentar con otra cuenta
+        </button>
+      </div>
+    );
+  }
+
+  // ─── Pantalla de servidor arrancando (503) ────────────────────────────────
+  if (authError === '503' || reintentando) {
+    return (
+      <div className="flex flex-col items-center gap-4 w-full text-center">
+        <div>
+          <p className="text-sm font-black text-slate-800">El servidor está arrancando</p>
+          <p className="text-xs text-slate-500 mt-1 max-w-xs">
+            Todavía no se puede comprobar tu cuenta. Espera unos segundos e intenta de nuevo.
+          </p>
+        </div>
+        <button
+          onClick={handleReintentar}
+          disabled={reintentando}
+          className="h-9 px-4 rounded-xl bg-slate-100 border border-slate-200 text-slate-700 text-sm font-bold hover:bg-slate-200 transition-all active:scale-95 disabled:opacity-60 flex items-center gap-2"
+        >
+          {reintentando && <Loader2 className="w-4 h-4 animate-spin" />}
+          {reintentando ? 'Comprobando...' : 'Intentar de nuevo'}
         </button>
       </div>
     );

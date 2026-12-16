@@ -5,7 +5,14 @@ import { tokenVigente, cerrarSesionVencida } from '../../../utils/sesion';
 const API_BASE = `${import.meta.env.VITE_API_URL || ''}/api`;
 const API = `${API_BASE}/cuadre`;
 
-async function pedir(ruta, { method = 'GET', body, form, base = API } = {}) {
+// Recién despertado, el servidor responde 503 con código ARRANCANDO mientras no pueda comprobar la
+// cuenta en la base. Se espera hasta 20 segundos antes de mostrar el error. No alcanzó a hacer nada con
+// la petición, así que repetirla es seguro también al guardar.
+const ESPERA_ARRANQUE_MS = 2000;
+const REINTENTOS_ARRANQUE = 10;
+
+async function pedir(ruta, opciones = {}, reintentos = REINTENTOS_ARRANQUE) {
+  const { method = 'GET', body, form, base = API } = opciones;
   const t = tokenVigente();
   const headers = {};
   if (t) headers.Authorization = `Bearer ${t}`;
@@ -28,6 +35,10 @@ async function pedir(ruta, { method = 'GET', body, form, base = API } = {}) {
   }
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));
+    if (data.codigo === 'ARRANCANDO' && reintentos > 0) {
+      await new Promise(ok => setTimeout(ok, ESPERA_ARRANQUE_MS));
+      return pedir(ruta, opciones, reintentos - 1);
+    }
     throw new Error(data.error || `Error del servidor (${res.status})`);
   }
   return res;

@@ -75,10 +75,12 @@ El servidor arranca con el acceso abierto para cualquier cuenta de Google válid
 |---|---|---|
 | `401` | Token ausente, inválido o expirado | `"Token inválido o expirado."` |
 | `403` | Token válido pero email no autorizado | `"Tu cuenta de Google no está autorizada para acceder al panel..."` |
+| `503` | El servidor acaba de arrancar y aún no ha podido leer la tabla `usuarios_autorizados` (solo a quien no está en las variables de entorno) | `"El servidor está arrancando y todavía no puede comprobar tu cuenta..."` |
 
-El frontend distingue ambos casos y muestra mensajes diferentes:
+El frontend distingue los casos y muestra mensajes diferentes:
 - **401** → "Tu sesión ha expirado. Por favor inicia sesión nuevamente."
 - **403** → "Cuenta no autorizada. Contacta al administrador."
+- **503** → "El servidor está arrancando", con un botón para intentar de nuevo. En el cuadre de inventario la app reintenta sola hasta 20 segundos.
 
 ---
 

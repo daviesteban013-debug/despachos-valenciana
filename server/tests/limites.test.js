@@ -6,6 +6,7 @@ import test, { after, before, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { generateKeyPairSync, randomInt, sign } from 'node:crypto';
+import pg from 'pg';
 import { OAuth2Client } from 'google-auth-library';
 
 // Se fija el entorno ANTES de importar el servidor: el .env no reemplaza lo ya definido, así que
@@ -20,6 +21,11 @@ Object.assign(process.env, {
   ADMIN_EMAILS: ''
 });
 for (const m of ['log', 'warn', 'error']) mock.method(console, m, () => {});
+// Base vacía: sin haber leído la lista de usuarios, a una cuenta ajena se le responde 503 y no 403
+mock.method(pg.Pool.prototype, 'connect', async () => ({
+  query: async () => ({ rows: [], rowCount: 0 }),
+  release() {}
+}));
 
 const LIMITE_POR_IP = 1500;
 const RUTA = '/api/cuadre/permisos'; // exige sesión y no usa la base
