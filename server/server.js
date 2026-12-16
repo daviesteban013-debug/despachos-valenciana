@@ -301,6 +301,7 @@ app.get('/api/cuadre/jornadas/:id/exportar', cuadre.exportar);
 app.get('/api/cuadre/jornadas/:id/cargas', cuadre.cargas);
 app.delete('/api/cuadre/cargas/:id', destructiveLimiter, cuadre.borrarCarga);
 app.get('/api/cuadre/jornadas/:id/traslados', cuadre.traslados);
+app.get('/api/cuadre/jornadas/:id/traslados/exportar', cuadre.exportarTraslados);
 app.get('/api/cuadre/mis-planillas', cuadre.misPlanillas);
 app.get('/api/cuadre/planillas/:id', cuadre.planilla);
 app.put('/api/cuadre/planillas/:id/equipo', cuadre.editarEquipo);

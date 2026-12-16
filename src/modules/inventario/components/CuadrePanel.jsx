@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useCallback } from 'react';
 import { Loader2, Download, RotateCcw, Search, RefreshCw, AlertTriangle } from 'lucide-react';
-import { cuadreApi, formatoCantidad, formatoPesos } from '../services/cuadreApi';
+import { cuadreApi, formatoCantidad, formatoPesos, guardarArchivo } from '../services/cuadreApi';
 import EquipoEditor from './EquipoEditor';
 import CuadreArticulos from './CuadreArticulos';
 import AvisoSinCosto from './AvisoSinCosto';
@@ -147,15 +147,7 @@ function CuadrePorBodega({ jornada, bodegas, esAdmin, onAbrirPlanilla, notificar
   const exportar = async () => {
     setExportando(true);
     try {
-      const { blob, nombre } = await cuadreApi.exportar(jornada.id);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = nombre;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
+      guardarArchivo(await cuadreApi.exportar(jornada.id));
     } catch (err) {
       notificar('error', err.message);
     } finally {

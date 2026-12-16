@@ -4,6 +4,7 @@
 // corren con TEST_DATABASE_URL definida (un PostgreSQL de pruebas, nunca el de producción).
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
+import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
 
 // db.js carga el .env al importarse. Se fija DATABASE_URL ANTES de importar el servicio para
@@ -17,6 +18,8 @@ const excel = (filas) => {
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(filas), 'Hoja1');
   return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
 };
+const primeraHoja = (buffer) => { const wb = XLSX.read(buffer, { type: 'buffer' }); return wb.Sheets[wb.SheetNames[0]]; };
+const celdas = (buffer) => XLSX.utils.sheet_to_json(primeraHoja(buffer), { header: 1 });
 const costos = (lista) => Object.fromEntries(lista.map(a => [a.codigo, a.costo]));
 
 // Cliente de mentira: devuelve las filas que entregaría la consulta del cuadre
@@ -133,6 +136,44 @@ test('bodega Y: si el TNS trae existencias ahí se informan, pero no entran en e
   const articulos = cuadre.consolidarPorArticulo(filas);
   assert.deepEqual(articulos.map(a => [a.estado, a.sistema_total, a.en_despachos]), [['CUADRA', 8, 2], ['CUADRA', 4, 0]]);
   assert.deepEqual(articulos.flatMap(a => a.bodegas_sin_contar), []);
+});
+
+test('traslados para el TNS: un archivo por ruta, sin encabezados y con los códigos como texto', async () => {
+  const filas = await cuadre.calcularFilasCuadre(clienteCon([
+    fila('00123', '00', 10, 7, 1500.5), fila('00123', '01', 5, 8, 1500.5),   // 3 de 00 a 01
+    fila('B', '00', 4, 2.5, 0), fila('B', '01', 0, 1.5, 0),                  // 1,5 de 00 a 01, sin costo
+    fila('C', '00', 1, 3, 200), fila('C', '01', 6, 4, 200),                  // 2 de 01 a 00
+    fila('D', '00', 5, 3, 900), fila('D', 'Y', 0, 2, 900)                    // lo de Y no se traslada
+  ]), 1);
+  const { traslados, resumen } = cuadre.sugerirTraslados(filas);
+  assert.deepEqual([resumen.traslados, resumen.rutas, resumen.sin_costo], [3, 2, 1]);
+
+  const { buffer, nombre, tipo } = await cuadre.armarTrasladosTns('Toma 2026', traslados);
+  assert.deepEqual([nombre, tipo], ['Traslados_TNS_Toma_2026.zip', 'application/zip']);
+  const zip = await JSZip.loadAsync(buffer);
+  const leer = (n) => zip.file(n).async('nodebuffer');
+  assert.deepEqual(Object.keys(zip.files).sort(), ['Resumen.xlsx', 'Traslado_00_a_01_Toma_2026.xlsx', 'Traslado_01_a_00_Toma_2026.xlsx']);
+
+  // Código, bodega que recibe, cantidad, valor unitario, lote y centro de costo. La primera fila ya es un dato.
+  const ida = await leer('Traslado_00_a_01_Toma_2026.xlsx');
+  assert.deepEqual(celdas(ida), [['00123', '01', 3, 1500.5, '00', '00'], ['B', '01', 1.5, 0, '00', '00']]);
+  assert.deepEqual(celdas(await leer('Traslado_01_a_00_Toma_2026.xlsx')), [['C', '00', 2, 200, '00', '00']]);
+  const hoja = primeraHoja(ida);
+  assert.deepEqual(['A1', 'B1', 'C1', 'D1', 'E1', 'F1'].map(c => hoja[c].t), ['s', 's', 'n', 'n', 's', 's']);
+
+  const [encabezado, primera] = celdas(await leer('Resumen.xlsx'));
+  assert.deepEqual(encabezado, ['Código', 'Descripción', 'Desde', 'Hacia', 'Cantidad', 'Unidad', 'Costo unitario', 'Valor']);
+  assert.deepEqual(primera, ['00123', 'Artículo 00123', '00', '01', 3, 'UND', 1500.5, 4501.5]);
+});
+
+test('traslados para el TNS: con una sola ruta baja el Excel directo, y sin traslados avisa', async () => {
+  const { traslados } = cuadre.sugerirTraslados(await cuadre.calcularFilasCuadre(clienteCon([
+    fila('A', '00', 10, 8, 1000), fila('A', 'B2', 0, 2, 1000)
+  ]), 1));
+  const { buffer, nombre } = await cuadre.armarTrasladosTns('Toma física 2026', traslados);
+  assert.equal(nombre, 'Traslado_00_a_B2_Toma_fisica_2026.xlsx');
+  assert.deepEqual(celdas(buffer), [['A', 'B2', 2, 1000, '00', '00']]);
+  await assert.rejects(cuadre.armarTrasladosTns('Toma 2026', []), { statusCode: 409 });
 });
 
 const ADMIN = { email: 'admin@example.com', esAdmin: true };
@@ -277,6 +318,29 @@ test('bodega Y de punta a punta: conteo, filtros, traslados y Excel', conBase, a
   assert.match(porArticulo['Detalle por bodega'], /Y: 2 en despachos$/);
   assert.equal(XLSX.utils.sheet_to_json(wb.Sheets.Detalle).find(f => f.Bodega === 'Y').Estado, 'VENDIDO EN BODEGA');
   assert.deepEqual(hoja('Resumen').at(-1).slice(0, 5), ['Y', 'DESPACHOS', 1, 2, 3]);
+});
+
+test('traslados para el TNS de punta a punta: usa el costo del catálogo', conBase, async () => {
+  await cuadre.inicializarTablasCuadre();
+  const [A, B] = ['ZZ-PRUEBA-T1', 'ZZ-PRUEBA-T2'];
+  await cuadre.importarArticulos(excel([['Código', 'Descripción', 'Costo'], [A, 'Con costo', '1.234,5'], [B, 'Sin costo', '']]));
+  const { id: jornada } = await cuadre.crearJornada({ nombre: JORNADA, fecha_corte: '2026-12-31', bodegas: ['00', '01'] }, ADMIN.email);
+  await cuadre.importarExistencias(jornada, excel([['Código', 'Bodega', 'Cantidad'], [A, '00', 10], [A, '01', 5], [B, '00', 1], [B, '01', 6]]), 'prueba.xlsx');
+  await assert.rejects(cuadre.exportarTrasladosTns(jornada), { statusCode: 409 });   // todavía no hay nada contado
+
+  for (const [bodega, deA, deB] of [['00', 7, 3], ['01', 8, 4]]) {
+    const { id } = await cuadre.crearPlanilla(jornada, { bodega, digitadores: [DIGITADOR.email] }, ADMIN);
+    await cuadre.agregarLinea(id, { articulo_codigo: A, cantidad: deA }, DIGITADOR);
+    await cuadre.agregarLinea(id, { articulo_codigo: B, cantidad: deB }, DIGITADOR);
+  }
+  const { resumen } = await cuadre.obtenerTraslados(jornada);
+  assert.deepEqual([resumen.traslados, resumen.rutas, resumen.sin_costo], [2, 2, 1]);
+
+  const zip = await JSZip.loadAsync((await cuadre.exportarTrasladosTns(jornada)).buffer);
+  const ruta = async (inicio) => celdas(await zip.file(new RegExp(`^${inicio}_`))[0].async('nodebuffer'));
+  assert.deepEqual(await ruta('Traslado_00_a_01'), [[A, '01', 3, 1234.5, '00', '00']]);
+  assert.deepEqual(await ruta('Traslado_01_a_00'), [[B, '00', 2, 0, '00', '00']]);
+  await assert.rejects(cuadre.exportarTrasladosTns(999999999), { statusCode: 404 });
 });
 
 after(async () => {

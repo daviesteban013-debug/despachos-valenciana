@@ -26,7 +26,8 @@ import {
   obtenerCuadre,
   obtenerCuadrePorArticulo,
   crearReconteo,
-  exportarCuadreExcel
+  exportarCuadreExcel,
+  exportarTrasladosTns
 } from '../services/cuadreService.js';
 
 // Usuario autenticado (Google) con su rol decidido en el servidor
@@ -200,10 +201,19 @@ export const nuevoReconteo = manejar(async (req, res) => {
   res.status(201).json(await crearReconteo(idNumerico(req.params.id), req.body || {}, usuarioDe(req)));
 });
 
-export const exportar = manejar(async (req, res) => {
-  exigirAdmin(req);
-  const { buffer, nombre } = await exportarCuadreExcel(idNumerico(req.params.id));
-  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+function enviarArchivo(res, { buffer, nombre, tipo }) {
+  res.setHeader('Content-Type', tipo);
   res.setHeader('Content-Disposition', `attachment; filename="${nombre}"`);
   res.send(buffer);
+}
+
+export const exportar = manejar(async (req, res) => {
+  exigirAdmin(req);
+  enviarArchivo(res, await exportarCuadreExcel(idNumerico(req.params.id)));
+});
+
+// Traslados en el formato que importa el TNS: un Excel por ruta (solo admin)
+export const exportarTraslados = manejar(async (req, res) => {
+  exigirAdmin(req);
+  enviarArchivo(res, await exportarTrasladosTns(idNumerico(req.params.id)));
 });
