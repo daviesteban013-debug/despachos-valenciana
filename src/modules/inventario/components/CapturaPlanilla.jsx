@@ -12,8 +12,8 @@ function situacionExistencia(a) {
   return a.existencia_total > 0 ? 'EN_OTRA' : 'NINGUNA';
 }
 
-function MarcaExistencia({ articulo }) {
-  const situacion = situacionExistencia(articulo);
+function MarcaExistencia({ articulo, enDespachos }) {
+  const situacion = enDespachos ? null : situacionExistencia(articulo);
   if (!situacion) return null;
   const [texto, color] = {
     EN_BODEGA: [`En sistema: ${formatoCantidad(articulo.existencia_bodega)} ${articulo.unidad_menor}`, 'bg-emerald-100 text-emerald-800'],
@@ -112,8 +112,10 @@ export default function CapturaPlanilla({ planillaId, bodegas, usuario, esAdmin,
   // Cerrar: admin o digitador. Reabrir: solo admin.
   const puedeCambiarEstado = planilla.jornada_estado === 'ABIERTA' && (esAdmin || (esDigitador && planilla.estado === 'ABIERTA'));
   const tieneMayor = articulo && articulo.unidad_mayor && articulo.unidad_mayor !== articulo.unidad_menor;
+  // En despachos el TNS está en 0 porque ya se facturó: compararlo daría un aviso falso en cada artículo
+  const enDespachos = Boolean(bodegas.find(b => b.codigo === bodega)?.despachos);
   // Solo avisa con la existencia de la bodega que está elegida en este momento
-  const situacion = bodegaConsultada === bodega ? situacionExistencia(articulo) : null;
+  const situacion = !enDespachos && bodegaConsultada === bodega ? situacionExistencia(articulo) : null;
 
   const elegir = (a) => {
     setArticulo(a);
@@ -328,7 +330,7 @@ export default function CapturaPlanilla({ planillaId, bodegas, usuario, esAdmin,
                         <span className="ml-2 text-xs text-slate-600">{s.descripcion}</span>
                         {s.inactivo && <span className="ml-2 text-[10px] font-bold text-amber-700">INACTIVO</span>}
                       </span>
-                      <MarcaExistencia articulo={s} />
+                      <MarcaExistencia articulo={s} enDespachos={enDespachos} />
                     </button>
                   </li>
                 ))}
@@ -377,6 +379,11 @@ export default function CapturaPlanilla({ planillaId, bodegas, usuario, esAdmin,
           </div>
           {tieneMayor && unidadTipo === 'MAYOR' && aNumero(cantidad) > 0 && (
             <p className="text-xs text-slate-500">= {formatoCantidad(aNumero(cantidad) * articulo.factor)} {articulo.unidad_menor}</p>
+          )}
+          {enDespachos && (
+            <p className="rounded-xl border border-violet-200 bg-violet-50 px-3 py-2 text-xs font-semibold text-violet-900">
+              Bodega {bodega} · {nombreBodega(bodega)}: registra aquí solo lo que ya está facturado y falta por salir. No entra en el cuadre.
+            </p>
           )}
           {/* Solo avisa, no bloquea: un sobrante real también se cuenta */}
           {(situacion === 'EN_OTRA' || situacion === 'NINGUNA') && (

@@ -11,6 +11,7 @@ const FILTROS = [
   { id: 'cuadran', etiqueta: 'Cuadran' },
   { id: 'incompletos', etiqueta: 'Incompletos' },
   { id: 'sin_contar', etiqueta: 'Sin contar' },
+  { id: 'despachos', etiqueta: 'En despachos' },
   { id: 'todos', etiqueta: 'Todos' }
 ];
 
@@ -19,11 +20,12 @@ const ESTADOS = {
   SOBRANTE: { texto: 'Sobrante', clase: 'bg-sky-50 text-sky-700 border-sky-200' },
   FALTANTE: { texto: 'Faltante', clase: 'bg-red-50 text-red-700 border-red-200' },
   INCOMPLETO: { texto: 'Incompleto', clase: 'bg-amber-50 text-amber-800 border-amber-200' },
-  SIN_CONTAR: { texto: 'Sin contar', clase: 'bg-slate-100 text-slate-600 border-slate-200' }
+  SIN_CONTAR: { texto: 'Sin contar', clase: 'bg-slate-100 text-slate-600 border-slate-200' },
+  VENDIDO_EN_BODEGA: { texto: 'Solo en despachos', clase: 'bg-violet-50 text-violet-700 border-violet-200' }
 };
 const ESTADO_BODEGA = {
   CUADRA: 'text-emerald-700', SOBRANTE: 'text-sky-700', FALTANTE: 'text-red-700',
-  PENDIENTE_RECONTEO: 'text-amber-700', SIN_CONTAR: 'text-slate-400'
+  PENDIENTE_RECONTEO: 'text-amber-700', SIN_CONTAR: 'text-slate-400', VENDIDO_EN_BODEGA: 'text-violet-700'
 };
 
 const TAM_PAGINA = 200;
@@ -89,6 +91,7 @@ export default function CuadreArticulos({ jornada, bodegas, notificar }) {
         <p className="text-xs text-slate-500 max-w-2xl">
           Cada artículo con <strong>todas sus bodegas sumadas</strong>. La diferencia neta es lo que falta o sobra de verdad
           (lo que sobra en una bodega compensa lo que falta en otra). <strong>Incompleto</strong>: alguna bodega con existencia aún no se ha contado.
+          {r?.unidades_en_despachos > 0 && <> <strong>En despachos</strong> ({formatoCantidad(r.unidades_en_despachos)} unidades): ya está vendido y no suma ni resta.</>}
         </p>
         <div className="flex gap-2">
           <button onClick={() => cargar(0)} className="h-10 w-10 flex items-center justify-center rounded-xl border border-slate-300 bg-white hover:bg-slate-50" title="Actualizar">
@@ -156,6 +159,7 @@ export default function CuadreArticulos({ jornada, bodegas, notificar }) {
                           <span className={`px-2 py-0.5 rounded-md text-[11px] font-bold border ${est.clase}`}>{est.texto}</span>
                           {a.compensado && <span className="px-2 py-0.5 rounded-md text-[11px] font-bold border bg-amber-50 text-amber-800 border-amber-200">Compensado</span>}
                           <span className="text-[11px] font-semibold text-slate-500">{a.num_bodegas} bodega{a.num_bodegas > 1 ? 's' : ''}</span>
+                          {a.en_despachos > 0 && <span className="text-[11px] font-bold text-violet-700">{formatoCantidad(a.en_despachos)} en despachos</span>}
                         </div>
                         <div className="text-xs text-slate-500 truncate">{a.descripcion}</div>
                         {a.bodegas_sin_contar.length > 0 && (
@@ -197,11 +201,12 @@ export default function CuadreArticulos({ jornada, bodegas, notificar }) {
                           {a.bodegas.map(b => (
                             <tr key={b.bodega_codigo} className="border-t border-slate-100">
                               <td className="py-1.5 font-bold text-slate-700">{b.bodega_codigo} · {nombreBodega(b.bodega_codigo)}</td>
-                              <td className="py-1.5 text-right tabular-nums">{formatoCantidad(b.sistema)}</td>
+                              <td className="py-1.5 text-right tabular-nums">{b.tipo_bodega === 'DESPACHOS' ? '—' : formatoCantidad(b.sistema)}</td>
                               <td className="py-1.5 text-right tabular-nums">{formatoCantidad(b.conteo)}</td>
                               <td className="py-1.5 text-right tabular-nums">{formatoCantidad(b.reconteo)}</td>
                               <td className={`py-1.5 text-right tabular-nums font-black ${ESTADO_BODEGA[b.estado] || ''}`}>
-                                {b.diferencia === null ? 'sin contar' : `${signo(b.diferencia)}${formatoCantidad(b.diferencia)}`}
+                                {b.tipo_bodega === 'DESPACHOS' ? 'no entra'
+                                  : b.diferencia === null ? 'sin contar' : `${signo(b.diferencia)}${formatoCantidad(b.diferencia)}`}
                               </td>
                             </tr>
                           ))}

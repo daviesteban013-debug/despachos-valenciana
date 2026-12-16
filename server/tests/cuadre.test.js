@@ -91,6 +91,50 @@ test('por artículo se valoriza la diferencia neta, no la bruta', async () => {
   assert.equal(r.diferencias_sin_costo, 0);
 });
 
+test('bodega Y: lo contado no suma ni resta, y no genera traslados', async () => {
+  const filas = await cuadre.calcularFilasCuadre(clienteCon([
+    fila('A', '00', 10, 8, 1000), fila('A', '01', 5, 5, 1000), fila('A', 'Y', 0, 2, 1000),   // faltan 2 de verdad
+    fila('B', '00', 8, 8, 1000), fila('B', 'Y', 0, 2, 1000),                                 // sano: facturado y por salir
+    fila('C', 'Y', 0, 4, 1000),                                                              // solo está en despachos
+    fila('D', '00', 6, null, 1000), fila('D', 'Y', 0, 1, 1000)                               // contado en Y no es contado en 00
+  ]), 1);
+  const enY = filas.filter(f => f.bodega_codigo === 'Y');
+  assert.ok(enY.every(f => f.tipo_bodega === 'DESPACHOS' && f.estado === 'VENDIDO_EN_BODEGA'));
+  assert.ok(enY.every(f => f.diferencia === null && f.valor_diferencia === null));
+
+  const articulos = cuadre.consolidarPorArticulo(filas);
+  assert.deepEqual(
+    articulos.map(a => [a.articulo_codigo, a.sistema_total, a.contado_total, a.diferencia_neta, a.en_despachos, a.estado]),
+    [['A', 15, 13, -2, 2, 'FALTANTE'], ['B', 8, 8, 0, 2, 'CUADRA'], ['C', 0, null, null, 4, 'VENDIDO_EN_BODEGA'], ['D', 6, null, null, 1, 'SIN_CONTAR']]
+  );
+  const porArticulo = cuadre.resumirArticulos(articulos);
+  assert.deepEqual([porArticulo.cuadran, porArticulo.con_faltante, porArticulo.con_sobrante, porArticulo.sin_contar], [1, 1, 0, 1]);
+  assert.deepEqual([porArticulo.faltante_neto_total, porArticulo.sobrante_neto_total, porArticulo.unidades_en_despachos], [2, 0, 9]);
+
+  // Antes de esta regla A proponía trasladar 2 unidades de 00 a Y
+  assert.deepEqual(cuadre.sugerirTraslados(filas).traslados, []);
+
+  const { total, por_bodega, despachos } = cuadre.resumir(filas);
+  assert.deepEqual([total.articulos, total.contados, total.cuadran, total.con_diferencia, total.sin_contar], [4, 3, 2, 1, 1]);
+  assert.deepEqual([total.sobrante_unidades, total.faltante_unidades, total.valor_sobrante], [0, 2, 0]);
+  assert.deepEqual(Object.keys(por_bodega), ['00', '01']);
+  assert.deepEqual(despachos, { Y: { articulos: 4, unidades: 9, articulos_tns: 0, existencia_tns: 0 } });
+});
+
+test('bodega Y: si el TNS trae existencias ahí se informan, pero no entran en el cuadre', async () => {
+  const filas = await cuadre.calcularFilasCuadre(clienteCon([
+    fila('A', '00', 8, 8, 1000), fila('A', 'Y', 3, 2, 1000),
+    fila('B', '00', 4, 4, 1000), fila('B', 'Y', 5, null, 1000)   // el TNS la tiene en Y y nadie la contó
+  ]), 1);
+  const { total, despachos } = cuadre.resumir(filas);
+  assert.deepEqual(despachos, { Y: { articulos: 1, unidades: 2, articulos_tns: 2, existencia_tns: 8 } });
+  assert.deepEqual([total.exactitud_pct, total.sin_contar], [100, 0]);
+
+  const articulos = cuadre.consolidarPorArticulo(filas);
+  assert.deepEqual(articulos.map(a => [a.estado, a.sistema_total, a.en_despachos]), [['CUADRA', 8, 2], ['CUADRA', 4, 0]]);
+  assert.deepEqual(articulos.flatMap(a => a.bodegas_sin_contar), []);
+});
+
 const ADMIN = { email: 'admin@example.com', esAdmin: true };
 const DIGITADOR = { email: 'digitador@example.com', esAdmin: false };
 
@@ -203,6 +247,36 @@ test('borrar planilla: cae con sus líneas, su equipo y el reconteo que salió s
 
   // Una planilla vacía también se puede borrar
   assert.deepEqual(await borrar(await conteo()).then(r => [r.lineas, r.reconteos]), [0, []]);
+});
+
+test('bodega Y de punta a punta: conteo, filtros, traslados y Excel', conBase, async () => {
+  await cuadre.inicializarTablasCuadre();
+  const A = 'ZZ-PRUEBA-Y1';
+  await cuadre.importarArticulos(excel([['Código', 'Descripción', 'Costo'], [A, 'Con despachos', 1000]]));
+  const { id: jornada } = await cuadre.crearJornada({ nombre: JORNADA, fecha_corte: '2026-12-31', bodegas: ['00', '01', 'Y'] }, ADMIN.email);
+  await cuadre.importarExistencias(jornada, excel([['Código', 'Bodega', 'Cantidad'], [A, '00', 10], [A, '01', 5], [A, 'Y', 3]]), 'prueba.xlsx');
+  for (const [bodega, cantidad] of [['00', 8], ['01', 5], ['Y', 2]]) {
+    const { id } = await cuadre.crearPlanilla(jornada, { bodega, digitadores: [DIGITADOR.email] }, ADMIN);
+    await cuadre.agregarLinea(id, { articulo_codigo: A, cantidad }, DIGITADOR);
+  }
+  assert.deepEqual((await cuadre.listarBodegas()).filter(b => b.despachos).map(b => b.codigo), ['Y']);
+
+  const bodegasCon = async (filtro) => (await cuadre.obtenerCuadre(jornada, { filtro })).filas.map(f => f.bodega_codigo);
+  assert.deepEqual(await bodegasCon('diferencias'), ['00']);
+  assert.deepEqual(await bodegasCon('despachos'), ['Y']);
+  assert.deepEqual(await bodegasCon('sin_contar'), []);
+  const { articulos: [a] } = await cuadre.obtenerCuadrePorArticulo(jornada, { filtro: 'despachos' });
+  assert.deepEqual([a.contado_total, a.diferencia_neta, a.en_despachos], [13, -2, 2]);
+  assert.equal((await cuadre.obtenerTraslados(jornada)).resumen.traslados, 0);
+
+  const { buffer } = await cuadre.exportarCuadreExcel(jornada);
+  const wb = XLSX.read(buffer, { type: 'buffer' });
+  const hoja = (n) => XLSX.utils.sheet_to_json(wb.Sheets[n], { header: 1, defval: '' });
+  const [porArticulo] = XLSX.utils.sheet_to_json(wb.Sheets['Por artículo']);
+  assert.deepEqual([porArticulo['Contado total'], porArticulo['En despachos'], porArticulo['Diferencia neta']], [13, 2, -2]);
+  assert.match(porArticulo['Detalle por bodega'], /Y: 2 en despachos$/);
+  assert.equal(XLSX.utils.sheet_to_json(wb.Sheets.Detalle).find(f => f.Bodega === 'Y').Estado, 'VENDIDO EN BODEGA');
+  assert.deepEqual(hoja('Resumen').at(-1).slice(0, 5), ['Y', 'DESPACHOS', 1, 2, 3]);
 });
 
 after(async () => {
