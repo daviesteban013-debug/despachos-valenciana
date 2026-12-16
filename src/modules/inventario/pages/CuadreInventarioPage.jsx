@@ -4,6 +4,7 @@ import { ArrowLeft, ClipboardCheck, CalendarDays, ClipboardList, Scale, Loader2,
 import AuthGate from '../../../components/AuthGate';
 import GoogleAuthBadge from '../../../components/GoogleAuthBadge';
 import { cuadreApi } from '../services/cuadreApi';
+import { useServidorDespierto } from '../services/mantenerDespierto';
 import JornadasPanel from '../components/JornadasPanel';
 import PlanillasPanel, { ListaPlanillas } from '../components/PlanillasPanel';
 import CapturaPlanilla from '../components/CapturaPlanilla';
@@ -21,6 +22,7 @@ const guardarJornada = (id) => {
 };
 
 export default function CuadreInventarioPage() {
+  useServidorDespierto();
   return (
     <AuthGate titulo="Cuadre de Inventario" subtitulo="Conteo físico, reconteo y cuadre contra el TNS" icono={ClipboardCheck}>
       {(usuario, setUsuario) => <Cuadre usuario={usuario} setUsuario={setUsuario} />}
