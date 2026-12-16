@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Loader2, Search, RefreshCw, ChevronDown, ChevronUp, Download } from 'lucide-react';
-import { cuadreApi, formatoCantidad, formatoPesos } from '../services/cuadreApi';
+import { cuadreApi, formatoCantidad, formatoPesos, guardarArchivo } from '../services/cuadreApi';
 import AvisoSinCosto from './AvisoSinCosto';
 
 const FILTROS = [
@@ -70,12 +70,7 @@ export default function CuadreArticulos({ jornada, bodegas, notificar }) {
   const exportar = async () => {
     setExportando(true);
     try {
-      const { blob, nombre } = await cuadreApi.exportar(jornada.id);
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url; a.download = nombre;
-      document.body.appendChild(a); a.click(); a.remove();
-      URL.revokeObjectURL(url);
+      guardarArchivo(await cuadreApi.exportar(jornada.id));
     } catch (err) {
       notificar('error', err.message);
     } finally {

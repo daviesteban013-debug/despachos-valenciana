@@ -46,6 +46,12 @@ async function pedir(ruta, opciones = {}, reintentos = REINTENTOS_ARRANQUE) {
 
 const json = async (ruta, opciones) => (await pedir(ruta, opciones)).json();
 
+const archivo = async (ruta, nombrePorDefecto) => {
+  const res = await pedir(ruta);
+  const nombre = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '')?.[1] || nombrePorDefecto;
+  return { blob: await res.blob(), nombre };
+};
+
 export const cuadreApi = {
   permisos: () => json('/permisos'),
   bodegas: () => json('/bodegas'),
@@ -94,12 +100,22 @@ export const cuadreApi = {
     return json(`/jornadas/${jornadaId}/cuadre-articulos?${p.toString()}`);
   },
   crearReconteo: (jornadaId, datos) => json(`/jornadas/${jornadaId}/reconteos`, { method: 'POST', body: datos }),
-  exportar: async (jornadaId) => {
-    const res = await pedir(`/jornadas/${jornadaId}/exportar`);
-    const nombre = /filename="([^"]+)"/.exec(res.headers.get('Content-Disposition') || '')?.[1] || 'Cuadre.xlsx';
-    return { blob: await res.blob(), nombre };
-  }
+  exportar: (jornadaId) => archivo(`/jornadas/${jornadaId}/exportar`, 'Cuadre.xlsx'),
+  // Un .xlsx si hay una sola ruta; un .zip si hay varias
+  exportarTraslados: (jornadaId) => archivo(`/jornadas/${jornadaId}/traslados/exportar`, 'Traslados_TNS.zip')
 };
+
+/** Guarda en el equipo un archivo que entregó el servidor. */
+export function guardarArchivo({ blob, nombre }) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = nombre;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
 
 // Usuarios autorizados (quién entra a la app y con qué rol). Solo administradores.
 const USUARIOS = { base: `${API_BASE}/usuarios-autorizados` };

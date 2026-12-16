@@ -1,3 +1,4 @@
+import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
 import { getDbClient } from '../config/db.js';
 import { fechaSqlAIso } from '../utils/fechas.js';
@@ -1352,7 +1353,7 @@ export function sugerirTraslados(filas) {
       .sort((a, b) => b.resto - a.resto);
     if (sobrantes.length === 0 || faltantes.length === 0) continue;
 
-    const { descripcion, unidad } = lista[0];
+    const { descripcion, unidad, costo } = lista[0];
     const propios = [];
     for (const fal of faltantes) {
       for (const sob of sobrantes) {
@@ -1361,7 +1362,7 @@ export function sugerirTraslados(filas) {
         const cantidad = redondear(Math.min(fal.resto, sob.resto));
         fal.resto = redondear(fal.resto - cantidad);
         sob.resto = redondear(sob.resto - cantidad);
-        propios.push({ articulo_codigo: codigo, descripcion, unidad, desde_bodega: fal.bodega, hacia_bodega: sob.bodega, cantidad });
+        propios.push({ articulo_codigo: codigo, descripcion, unidad, costo, desde_bodega: fal.bodega, hacia_bodega: sob.bodega, cantidad });
       }
     }
     traslados.push(...propios);
@@ -1379,7 +1380,9 @@ export function sugerirTraslados(filas) {
     resumen: {
       articulos: articulos.length,
       traslados: traslados.length,
-      unidades: redondear(traslados.reduce((s, t) => s + t.cantidad, 0))
+      unidades: redondear(traslados.reduce((s, t) => s + t.cantidad, 0)),
+      rutas: agruparPorRuta(traslados).length,
+      sin_costo: traslados.filter(t => !t.costo).length
     },
     articulos,
     traslados
@@ -1394,9 +1397,75 @@ export function obtenerTraslados(jornadaId) {
   });
 }
 
+/** Traslados juntos por ruta (desde → hacia), en el orden en que vienen. */
+function agruparPorRuta(traslados) {
+  const rutas = new Map();
+  for (const t of traslados) {
+    const clave = `${t.desde_bodega}|${t.hacia_bodega}`;
+    if (!rutas.has(clave)) rutas.set(clave, { desde: t.desde_bodega, hacia: t.hacia_bodega, traslados: [] });
+    rutas.get(clave).traslados.push(t);
+  }
+  return [...rutas.values()];
+}
+
 // ────────────────────────────────────────────────────────────────────────────
 // EXPORTAR A EXCEL
 // ────────────────────────────────────────────────────────────────────────────
+const TIPO_XLSX = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+// «Toma física 2026» → Toma_fisica_2026
+const paraNombreArchivo = (texto) => String(texto).normalize('NFD').replace(/\p{M}/gu, '').replace(/[^\w-]+/g, '_');
+
+function libroConHoja(filas, nombreHoja) {
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(filas), nombreHoja);
+  return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+}
+
+// Formato de «Importar artículos desde Excel» en un documento de traslado del TNS. SIN encabezados:
+//   Código | Bodega (la que recibe) | Cantidad (unidad menor) | Valor unitario | Lote | Centro de costo
+// Los códigos van como texto para que Excel no convierta '00' en 0 ni les quite los ceros a la izquierda.
+const LOTE_TNS = '00';
+const CENTRO_COSTO_TNS = '00';
+const celdaTexto = (v) => ({ t: 's', v: String(v) });
+const filaTns = (t) => [
+  celdaTexto(t.articulo_codigo), celdaTexto(t.hacia_bodega), t.cantidad, t.costo,
+  celdaTexto(LOTE_TNS), celdaTexto(CENTRO_COSTO_TNS)
+];
+
+/**
+ * Archivos para cargar los traslados en el TNS: un Excel por ruta, porque cada ruta es un documento
+ * de traslado distinto. Con una sola ruta devuelve ese Excel; con varias, un ZIP con todos y un
+ * Resumen.xlsx para revisarlos (ese no se carga en el TNS).
+ */
+export async function armarTrasladosTns(nombreJornada, traslados) {
+  if (traslados.length === 0) throw new CuadreError(409, 'No hay traslados sugeridos para descargar.');
+  const jornada = paraNombreArchivo(nombreJornada);
+  const archivos = agruparPorRuta(traslados).map(r => ({
+    nombre: `Traslado_${paraNombreArchivo(r.desde)}_a_${paraNombreArchivo(r.hacia)}_${jornada}.xlsx`,
+    buffer: libroConHoja(r.traslados.map(filaTns), 'Traslado')
+  }));
+  if (archivos.length === 1) return { ...archivos[0], tipo: TIPO_XLSX };
+
+  const zip = new JSZip();
+  for (const a of archivos) zip.file(a.nombre, a.buffer);
+  zip.file('Resumen.xlsx', libroConHoja([
+    ['Código', 'Descripción', 'Desde', 'Hacia', 'Cantidad', 'Unidad', 'Costo unitario', 'Valor'],
+    ...traslados.map(t => [
+      t.articulo_codigo, t.descripcion, t.desde_bodega, t.hacia_bodega, t.cantidad, t.unidad, t.costo, redondear(t.cantidad * t.costo)
+    ])
+  ], 'Resumen'));
+  return {
+    nombre: `Traslados_TNS_${jornada}.zip`,
+    buffer: await zip.generateAsync({ type: 'nodebuffer' }),
+    tipo: 'application/zip'
+  };
+}
+
+export async function exportarTrasladosTns(jornadaId) {
+  const { jornada, traslados } = await obtenerTraslados(jornadaId);
+  return armarTrasladosTns(jornada.nombre, traslados);
+}
+
 export function exportarCuadreExcel(jornadaId) {
   return conCliente(async (c) => {
     const jornada = await obtenerJornada(jornadaId, c);
@@ -1470,7 +1539,6 @@ export function exportarCuadreExcel(jornadaId) {
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(hojaArticulos), 'Por artículo');
 
     const buffer = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
-    const nombre = `Cuadre_${jornada.nombre.replace(/[^\w-]+/g, '_')}.xlsx`;
-    return { buffer, nombre };
+    return { buffer, nombre: `Cuadre_${paraNombreArchivo(jornada.nombre)}.xlsx`, tipo: TIPO_XLSX };
   });
 }

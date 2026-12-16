@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Loader2, RefreshCw, ArrowRight, ChevronDown, ChevronUp, Info } from 'lucide-react';
-import { cuadreApi, formatoCantidad } from '../services/cuadreApi';
+import { Loader2, RefreshCw, ArrowRight, ChevronDown, ChevronUp, Download, Info } from 'lucide-react';
+import { cuadreApi, formatoCantidad, guardarArchivo } from '../services/cuadreApi';
 
 /**
  * Artículos que sobran en una bodega y faltan en otra: probablemente están mal
@@ -55,6 +55,8 @@ export default function TrasladosPanel({ jornada, bodegas, notificar }) {
             <Indicador titulo="Traslados" valor={datos.resumen.traslados} />
             <Indicador titulo="Unidades a mover" valor={formatoCantidad(datos.resumen.unidades)} />
           </div>
+
+          {datos.resumen.rutas > 0 && <DescargaTns jornada={jornada} resumen={datos.resumen} notificar={notificar} />}
 
           {datos.traslados.length === 0 ? (
             <div className="bg-white border border-dashed border-slate-300 rounded-2xl p-8 text-center text-sm text-slate-500">
@@ -126,6 +128,44 @@ export default function TrasladosPanel({ jornada, bodegas, notificar }) {
           )}
         </>
       )}
+    </div>
+  );
+}
+
+/** Archivos para «Importar artículos desde Excel» del TNS: uno por ruta (bodega que entrega → bodega que recibe). */
+function DescargaTns({ jornada, resumen, notificar }) {
+  const [descargando, setDescargando] = useState(false);
+  const { rutas, traslados, sin_costo: sinCosto } = resumen;
+
+  const descargar = async () => {
+    setDescargando(true);
+    try {
+      guardarArchivo(await cuadreApi.exportarTraslados(jornada.id));
+    } catch (err) {
+      notificar('error', err.message);
+    } finally {
+      setDescargando(false);
+    }
+  };
+
+  return (
+    <div className="bg-white border border-slate-200 rounded-2xl p-3 shadow-sm flex flex-col sm:flex-row sm:items-center gap-3">
+      <div className="flex-1 min-w-0 space-y-1 text-xs text-slate-600">
+        <p>
+          {rutas === 1
+            ? 'Todos van por la misma ruta: se descarga un solo archivo, para un documento de traslado en el TNS.'
+            : `Se descarga un ZIP con ${rutas} archivos, uno por ruta. Cada uno es un documento de traslado distinto en el TNS. El Resumen.xlsx es solo para revisar.`}
+        </p>
+        {sinCosto > 0 && (
+          <p className="text-amber-700">
+            {sinCosto.toLocaleString('es-CO')} de {traslados.toLocaleString('es-CO')} traslado{traslados === 1 ? '' : 's'} {sinCosto === 1 ? 'no tiene costo y va' : 'no tienen costo y van'} con
+            valor unitario 0. Para corregirlo, carga en Jornadas el archivo de artículos con la columna Costo.
+          </p>
+        )}
+      </div>
+      <button onClick={descargar} disabled={descargando} className="h-10 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50">
+        {descargando ? <Loader2 className="w-4 h-4 animate-spin" /> : <Download className="w-4 h-4" />} Descargar para el TNS
+      </button>
     </div>
   );
 }
