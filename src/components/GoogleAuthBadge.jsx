@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { GoogleLogin, googleLogout } from '@react-oauth/google';
 import { jwtDecode } from 'jwt-decode';
 import { LogOut, ShieldX } from 'lucide-react';
+import { guardarSesion, borrarSesion } from '../utils/sesion';
 
 const API_URL = import.meta.env.VITE_API_URL || '';
 
@@ -57,11 +58,13 @@ export default function GoogleAuthBadge({ user, setUser }) {
         picture: backendData.user?.picture || decoded.picture,
         preferencias: backendData.user?.preferencias || {},
         borrador_despacho: backendData.user?.borrador_despacho || null,
-        token: credentialResponse.credential
+        // Sesión de 12 horas del servidor. Si no la entrega (sin SESSION_SECRET o versión
+        // anterior), se sigue con el token de Google, que vence a la hora.
+        token: backendData.sesion || credentialResponse.credential
       };
       setUser(userData);
       // Guardamos en localStorage para persistencia básica
-      localStorage.setItem('wms_google_user', JSON.stringify(userData));
+      guardarSesion(userData);
       window.dispatchEvent(new CustomEvent('wms:auth-login'));
     } catch (error) {
       console.error('Error decodificando el token de Google:', error);
@@ -77,7 +80,7 @@ export default function GoogleAuthBadge({ user, setUser }) {
     googleLogout();
     setUser(null);
     setAuthError(null);
-    localStorage.removeItem('wms_google_user');
+    borrarSesion();
   };
 
   // ─── Pantalla de cuenta no autorizada (403) ───────────────────────────────

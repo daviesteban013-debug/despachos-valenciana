@@ -1,6 +1,7 @@
 import { OAuth2Client } from 'google-auth-library';
 import dotenv from 'dotenv';
 import { getDbClient } from '../config/db.js';
+import { esSesionPropia, verificarSesionPropia } from '../services/sesionService.js';
 dotenv.config();
 
 const cleanVal = (v) => (v || '').trim().replace(/^["']|["']$/g, '');
@@ -156,10 +157,27 @@ function emailAutorizado(email) {
   return false;
 }
 
+/** Valida un ID token con Google (firma + audiencia) y devuelve los datos de la cuenta. */
+async function verificarTokenGoogle(token) {
+  const audienceList = [
+    GOOGLE_CLIENT_ID,
+    cleanVal(process.env.VITE_GOOGLE_CLIENT_ID),
+    cleanVal(process.env.GOOGLE_CLIENT_ID)
+  ].filter(Boolean);
+
+  const ticket = await client.verifyIdToken({
+    idToken: token,
+    audience: audienceList.length > 0 ? (audienceList.length === 1 ? audienceList[0] : audienceList) : undefined,
+  });
+
+  return ticket.getPayload();
+}
+
 /**
- * Verifica la sesión de la petición sin responder ni registrar nada.
- * @returns {Promise<{user: object} | {status: number, body: object, registrar?: () => void}>}
- *   el usuario (token firmado por Google y correo autorizado) o el rechazo que corresponde.
+ * Verifica la sesión de la petición sin responder ni registrar nada. Acepta la sesión propia que
+ * entrega /api/auth/verify y el ID token de Google.
+ * @returns {Promise<{user: object, conGoogle: boolean} | {status: number, body: object, registrar?: () => void}>}
+ *   el usuario (token verificado y correo autorizado) o el rechazo que corresponde.
  */
 async function verificarSesion(req) {
   try {
@@ -174,27 +192,19 @@ async function verificarSesion(req) {
 
     const token = authHeader.split(' ')[1];
 
-    // 1. Validar el token con Google (firma + audiencia)
-    const audienceList = [
-      GOOGLE_CLIENT_ID,
-      cleanVal(process.env.VITE_GOOGLE_CLIENT_ID),
-      cleanVal(process.env.GOOGLE_CLIENT_ID)
-    ].filter(Boolean);
+    // 1. Validar quién es: sesión propia o token de Google
+    const conGoogle = !esSesionPropia(token);
+    const payload = conGoogle ? await verificarTokenGoogle(token) : verificarSesionPropia(token);
 
-    const ticket = await client.verifyIdToken({
-      idToken: token,
-      audience: audienceList.length > 0 ? (audienceList.length === 1 ? audienceList[0] : audienceList) : undefined,
-    });
-
-    const payload = ticket.getPayload();
-
-    if (!payload || !payload.email_verified) {
+    // La sesión propia solo se entrega a cuentas que ya pasaron esta revisión
+    if (!payload || (conGoogle && !payload.email_verified)) {
       return { status: 401, body: { error: 'Cuenta de Google no verificada.' } };
     }
 
     const email = (payload.email || '').toLowerCase();
 
-    // 2. Validar autorización (dominio/whitelist)
+    // 2. Validar autorización (dominio/whitelist) en cada petición: quitar a alguien de la lista le
+    //    corta el acceso aunque su sesión siga vigente
     if (!emailAutorizado(email)) {
       return {
         status: 403,
@@ -207,12 +217,12 @@ async function verificarSesion(req) {
       };
     }
 
-    return { user: payload };
+    return { user: payload, conGoogle };
   } catch (error) {
     return {
       status: 401,
       body: { error: 'Token inválido o expirado.', details: error.message },
-      registrar: () => console.error('Error verificando token de Google en Backend:', error.message)
+      registrar: () => console.error('Error verificando el token en Backend:', error.message)
     };
   }
 }

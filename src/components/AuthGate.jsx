@@ -1,34 +1,15 @@
 import React from 'react';
 import { GoogleOAuthProvider } from '@react-oauth/google';
-import { jwtDecode } from 'jwt-decode';
 import { AlertOctagon } from 'lucide-react';
 import GoogleAuthBadge from './GoogleAuthBadge';
-
-/**
- * Sesión guardada con token Google vigente (margen de 5 minutos), o null.
- */
-function usuarioGuardadoValido() {
-  try {
-    const guardado = JSON.parse(localStorage.getItem('wms_google_user'));
-    if (!guardado?.token) return null;
-    const { exp } = jwtDecode(guardado.token);
-    if (exp && exp - 5 * 60 < Math.floor(Date.now() / 1000)) {
-      localStorage.removeItem('wms_google_user');
-      return null;
-    }
-    return guardado;
-  } catch {
-    localStorage.removeItem('wms_google_user');
-    return null;
-  }
-}
+import { usuarioGuardado } from '../utils/sesion';
 
 /**
  * Exige iniciar sesión con Google antes de mostrar `children(usuario, setUsuario)`.
  * Usa la misma sesión que el WMS (localStorage `wms_google_user`).
  */
 export default function AuthGate({ titulo, subtitulo, icono: Icono, children }) {
-  const [usuario, setUsuario] = React.useState(() => usuarioGuardadoValido());
+  const [usuario, setUsuario] = React.useState(() => usuarioGuardado());
 
   React.useEffect(() => {
     const alExpirar = () => setUsuario(null);
