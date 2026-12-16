@@ -12,8 +12,8 @@
 //
 // Vercel no está en la lista a propósito: no tiene rangos fijos publicados, y contar un salto
 // más dejaría inventar la IP a quien llame directo a onrender.com. Las peticiones que llegan por
-// Vercel quedan entonces con la IP de salida de Vercel, compartida entre usuarios. Por eso el
-// cupo de quien tiene sesión se cuenta por usuario y no por IP.
+// Vercel quedan entonces con la IP de salida de Vercel, compartida entre usuarios. Por eso a
+// quien tiene sesión no se le limita por IP.
 
 // Publicados en https://www.cloudflare.com/ips (consultados el 16-dic-2026). Si Cloudflare agrega
 // un rango y falta aquí, req.ip será la de Cloudflare: cupo compartido, pero nunca falsificable.

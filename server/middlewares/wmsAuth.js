@@ -219,7 +219,7 @@ async function verificarSesion(req) {
 
 /**
  * Identifica al usuario sin exigir sesión: deja req.user solo si el token es válido y el correo
- * está autorizado. Va ANTES del límite de peticiones, para que este sepa a quién contarle.
+ * está autorizado. Va ANTES del límite de peticiones, que solo aplica a quien no tiene sesión.
  * Quien rechaza es requireWmsAuth, después del límite.
  */
 export const identificarUsuario = async (req, res, next) => {

@@ -3,7 +3,7 @@ import cors from 'cors';
 import multer from 'multer';
 import dotenv from 'dotenv';
 import helmet from 'helmet';
-import rateLimit, { ipKeyGenerator } from 'express-rate-limit';
+import rateLimit from 'express-rate-limit';
 import { createServer } from 'http';
 import { Server } from 'socket.io';
 import { PROXIES_DE_CONFIANZA } from './config/proxies.js';
@@ -120,26 +120,17 @@ const requireAdminAuth = (req, res, next) => {
 // ──────────────────────────────────────────────────────────────────────────────
 // RATE LIMITING
 // ──────────────────────────────────────────────────────────────────────────────
-// A quién se le cuenta la petición: al usuario si hay sesión válida (id de cuenta firmado por Google,
-// que el cliente no puede inventar) o a la IP si no la hay. ipKeyGenerator agrupa las IPv6 por red
-// /56, para que nadie estrene cupo cambiando de dirección dentro de la suya.
-const claveDeCupo = (req) => (req.user ? `usuario:${req.user.sub}` : `ip:${ipKeyGenerator(req.ip)}`);
-
-// Con sesión: un digitador sin parar registra como mucho un artículo cada 5 s (180 en 15 minutos) y
-// gasta hasta 8 peticiones en cada uno (6 búsquedas al teclear, la del Enter y el registro): 1.440.
-// Se deja el doble por si la misma cuenta está abierta en dos equipos.
-const LIMITE_POR_USUARIO = 3000;
-
+// Quien tiene sesión válida no tiene límite general: nadie se puede quedar bloqueado digitando. Son
+// cuentas autorizadas por el administrador y con token firmado por Google. El límite es para el resto.
+//
 // Sin sesión: cada pestaña abierta consulta /api/health cada 30 s (30 en 15 minutos), y lo que entra
 // por Vercel comparte unas pocas IP. Alcanza para unas 40 pestañas (1.200) más los 401 de sesiones
-// vencidas. Si se agota, quienes tienen sesión siguen trabajando: su cupo es aparte.
-const LIMITE_POR_IP = 1500;
-
-/** Límite general en 15 minutos: por usuario con sesión, por IP sin ella */
+// vencidas.
+/** Límite para peticiones sin sesión válida: 1.500 req / 15 minutos por IP (las IPv6, por red /56) */
 const globalLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
-  limit: (req) => (req.user ? LIMITE_POR_USUARIO : LIMITE_POR_IP),
-  keyGenerator: claveDeCupo,
+  limit: 1500,
+  skip: (req) => Boolean(req.user),
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Demasiadas peticiones. Intenta de nuevo en 15 minutos.' }
@@ -149,7 +140,7 @@ const globalLimiter = rateLimit({
 const destructiveLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 20,
-  keyGenerator: claveDeCupo,
+  keyGenerator: (req) => req.user.sub, // id de la cuenta de Google
   standardHeaders: true,
   legacyHeaders: false,
   message: { error: 'Límite de operaciones destructivas alcanzado. Intenta de nuevo en 15 minutos.' }
@@ -182,7 +173,7 @@ io.on('connection', (socket) => {
 // ──────────────────────────────────────────────────────────────────────────────
 app.use(helmet());
 app.use(cors(corsOptions));
-app.use(identificarUsuario); // antes del límite, para contar por usuario; aquí no se rechaza a nadie
+app.use(identificarUsuario); // antes del límite, para saber quién tiene sesión; aquí no se rechaza a nadie
 app.use(globalLimiter);
 
 // Límite de tamaño de body razonable (evita ataques de body flooding)

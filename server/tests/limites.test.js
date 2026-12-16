@@ -21,7 +21,6 @@ Object.assign(process.env, {
 });
 for (const m of ['log', 'warn', 'error']) mock.method(console, m, () => {});
 
-const LIMITE_POR_USUARIO = 3000;
 const LIMITE_POR_IP = 1500;
 const RUTA = '/api/cuadre/permisos'; // exige sesión y no usa la base
 
@@ -74,27 +73,16 @@ function pedir({ token, xff = desde('203.0.113.1'), ruta = RUTA, method = 'GET',
 }
 const repetir = (n, opciones) => Promise.all(Array.from({ length: n }, () => pedir(opciones)));
 
-test('dos usuarios detrás de la misma IP no se gastan el cupo entre sí', async () => {
-  const ana = tokenDe('ana');
-  const luis = tokenDe('luis');
+test('quien tiene sesión no se bloquea nunca, ni solo ni compartiendo IP con otros', async () => {
+  const [ana, luis] = [tokenDe('ana'), tokenDe('luis')];
+  const respuestas = (await Promise.all([
+    repetir(3000, { token: ana }),
+    repetir(3000, { token: luis })
+  ])).flat();
+  assert.ok(respuestas.every(r => r.estado === 200));
 
-  const deAna = await repetir(LIMITE_POR_USUARIO, { token: ana });
-  assert.ok(deAna.every(r => r.estado === 200), 'Ana no debe bloquearse antes de su límite');
-  const bloqueada = await pedir({ token: ana });
-  assert.equal(bloqueada.estado, 429);
-  assert.match(JSON.parse(bloqueada.cuerpo).error, /Demasiadas peticiones/);
-
-  const deLuis = await pedir({ token: luis });
-  assert.equal(deLuis.estado, 200);
-  assert.equal(deLuis.limite, LIMITE_POR_USUARIO);
-  assert.equal(deLuis.quedan, LIMITE_POR_USUARIO - 1);
-});
-
-test('el cupo de un usuario es uno solo aunque cambie de red', async () => {
-  const token = tokenDe('marta');
-  await pedir({ token, xff: desde('203.0.113.2') });
-  const r = await pedir({ token, xff: desde('198.51.100.2') });
-  assert.equal(r.quedan, LIMITE_POR_USUARIO - 2);
+  // Y no gastaron el cupo de quienes están sin sesión en esa misma red
+  assert.equal((await pedir()).quedan, LIMITE_POR_IP - 1);
 });
 
 test('sin sesión se limita por IP, sin afectar a otras IP ni a quien tiene sesión', async () => {
@@ -108,7 +96,7 @@ test('sin sesión se limita por IP, sin afectar a otras IP ni a quien tiene sesi
   assert.equal((await pedir({ xff, token: tokenDe('pedro') })).estado, 200);
 });
 
-test('un token falso o una cuenta no autorizada cuentan por IP, no como el usuario que dicen ser', async () => {
+test('un token falso o una cuenta no autorizada se limitan por IP, no pasan como el usuario que dicen ser', async () => {
   const xff = desde('203.0.113.20');
   const falso = await pedir({ xff, token: tokenDe('sofia', { llave: impostor.privateKey }) });
   assert.deepEqual([falso.estado, falso.limite, falso.quedan], [401, LIMITE_POR_IP, LIMITE_POR_IP - 1]);
@@ -117,7 +105,7 @@ test('un token falso o una cuenta no autorizada cuentan por IP, no como el usuar
   const encabezado = await pedir({ xff, headers: { 'x-user-name': 'sofia', 'x-user-role': 'ADMIN' } });
   assert.deepEqual([encabezado.estado, encabezado.quedan], [401, LIMITE_POR_IP - 3]);
 
-  assert.equal((await pedir({ xff, token: tokenDe('sofia') })).quedan, LIMITE_POR_USUARIO - 1);
+  assert.equal((await pedir({ xff, token: tokenDe('sofia') })).estado, 200);
 });
 
 test('inventar X-Forwarded-For no estrena cupo', async () => {
