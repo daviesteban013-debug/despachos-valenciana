@@ -195,7 +195,7 @@ function TarjetaJornada({ jornada: j, bodegas, esAdmin, activa, onSeleccionar, o
         <div className="border-t border-slate-100 pt-3 space-y-2">
           <p className="text-xs font-bold text-slate-600">Cargar Excel del TNS</p>
           <label className="block text-xs">
-            <span className="text-slate-500">Artículos (código, descripción, unidad menor/mayor, factor)</span>
+            <span className="text-slate-500">Artículos (código, descripción, unidad menor/mayor, factor, costo)</span>
             <input type="file" accept=".xlsx,.xls,.csv" onChange={e => setArchivos(a => ({ ...a, articulos: e.target.files?.[0] || null }))}
               className="mt-1 block w-full text-xs file:mr-2 file:px-2 file:py-1 file:rounded-lg file:border-0 file:bg-slate-900 file:text-white" />
           </label>
@@ -305,6 +305,12 @@ function ResultadoImportacion({ r }) {
   return (
     <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-2.5 text-[11px] text-emerald-900 space-y-0.5">
       {r.articulos && <div>✔ {r.articulos.articulos.toLocaleString('es-CO')} artículos actualizados (hoja "{r.articulos.hoja}")</div>}
+      {r.articulos && (r.articulos.columna_costo
+        ? <div>✔ Costo tomado de la columna "{r.articulos.columna_costo}"</div>
+        : <div className="text-amber-800">⚠ El archivo no trae columna de costo: se conservan los costos que ya estaban</div>)}
+      {r.articulos?.filas_sin_costo > 0 && (
+        <div className="text-amber-800">⚠ {r.articulos.filas_sin_costo.toLocaleString('es-CO')} artículos sin un costo válido en el archivo: conservan el anterior</div>
+      )}
       {r.existencias && (
         <>
           <div>✔ {r.existencias.existencias.toLocaleString('es-CO')} existencias cargadas (hoja "{r.existencias.hoja}")</div>

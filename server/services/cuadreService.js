@@ -83,6 +83,7 @@ export async function inicializarTablasCuadre() {
         unidad_mayor VARCHAR(20) NOT NULL DEFAULT 'UND',
         factor NUMERIC(14,4) NOT NULL DEFAULT 1 CHECK (factor > 0),
         inactivo BOOLEAN NOT NULL DEFAULT FALSE,
+        costo NUMERIC(16,4) NOT NULL DEFAULT 0 CHECK (costo >= 0),   -- por unidad menor; 0 = sin costo
         actualizado_en TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
 
@@ -207,6 +208,11 @@ export async function inicializarTablasCuadre() {
       CREATE INDEX IF NOT EXISTS idx_cuadre_existencias_jornada ON cuadre_existencias(jornada_id);
     `);
 
+    // Migración: costo por artículo en catálogos creados antes de esta columna
+    await client.query(`
+      ALTER TABLE cuadre_articulos ADD COLUMN IF NOT EXISTS costo NUMERIC(16,4) NOT NULL DEFAULT 0 CHECK (costo >= 0);
+    `);
+
     const valores = BODEGAS_INICIALES.map((_, i) => `($${i * 2 + 1}, $${i * 2 + 2})`).join(', ');
     await client.query(
       `INSERT INTO cuadre_bodegas (codigo, nombre) VALUES ${valores} ON CONFLICT (codigo) DO NOTHING`,
@@ -235,13 +241,13 @@ export function buscarArticulos(q = '', limite = 20) {
   if (!texto) return Promise.resolve([]);
   return conCliente(async (c) => {
     const { rows } = await c.query(`
-      SELECT codigo, descripcion, unidad_menor, unidad_mayor, factor, inactivo
+      SELECT codigo, descripcion, unidad_menor, unidad_mayor, factor, inactivo, costo
       FROM cuadre_articulos
       WHERE codigo ILIKE $1 OR descripcion ILIKE $2
       ORDER BY (codigo = $3) DESC, (codigo ILIKE $1) DESC, codigo
       LIMIT $4
     `, [`${texto}%`, `%${texto}%`, texto.toUpperCase(), Math.min(Number(limite) || 20, 50)]);
-    return rows.map(r => ({ ...r, factor: num(r.factor) }));
+    return rows.map(r => ({ ...r, factor: num(r.factor), costo: num(r.costo) }));
   });
 }
 
@@ -361,8 +367,14 @@ const ALIAS_ARTICULOS = {
   unidad_menor: ['unidadmenor', 'umenorart', 'undmenor', 'unidaddetal', 'unidad', 'und', 'unidadmedida'],
   unidad_mayor: ['unidadmayor', 'umayorart', 'undmayor', 'unidadempaque', 'empaque'],
   factor: ['factor', 'factart', 'conversion', 'factorconversion'],
-  inactivo: ['inactivo', 'inacart']
+  inactivo: ['inactivo', 'inacart'],
+  // Ya viene calculado (el mayor entre promedio y último costo)
+  costo: ['costo', 'costounitario', 'costounit', 'costopromedio', 'ultimocosto', 'valorunitario', 'vrunitario']
 };
+
+// Estos campos se buscan en el orden de sus alias y no por la posición en la hoja: si el
+// informe trae también el promedio y el último costo, manda la columna "costo" ya calculada.
+const CAMPOS_POR_PRIORIDAD = new Set(['costo']);
 
 const ALIAS_EXISTENCIAS = {
   codigo: ['codigo', 'idartfk', 'idart', 'cod', 'codigoarticulo', 'codarticulo', 'referencia', 'item', 'codigoproducto'],
@@ -381,7 +393,9 @@ function leerFilas(buffer, alias, obligatorios) {
       const encabezado = (filas[i] || []).map(normalizarEncabezado);
       const indices = {};
       for (const [campo, nombres] of Object.entries(alias)) {
-        const idx = encabezado.findIndex(h => nombres.includes(h));
+        const idx = CAMPOS_POR_PRIORIDAD.has(campo)
+          ? nombres.map(n => encabezado.indexOf(n)).find(p => p >= 0) ?? -1
+          : encabezado.findIndex(h => nombres.includes(h));
         if (idx >= 0) indices[campo] = idx;
       }
       if (obligatorios.every(c => indices[c] !== undefined)) {
@@ -390,7 +404,8 @@ function leerFilas(buffer, alias, obligatorios) {
           for (const [campo, idx] of Object.entries(indices)) o[campo] = f[idx];
           return o;
         });
-        return { hoja: nombreHoja, columnas: Object.keys(indices), filas: datos };
+        const titulos = Object.fromEntries(Object.entries(indices).map(([campo, idx]) => [campo, String(filas[i][idx]).trim()]));
+        return { hoja: nombreHoja, columnas: Object.keys(indices), titulos, filas: datos };
       }
     }
   }
@@ -413,46 +428,67 @@ const numero = (v) => {
 };
 const esVerdadero = (v) => ['1', 'true', 'si', 'sí', 'x', '-1', 'verdadero'].includes(String(v ?? '').trim().toLowerCase());
 
-export async function importarArticulos(buffer) {
-  const { hoja, columnas, filas } = leerFilas(buffer, ALIAS_ARTICULOS, ['codigo', 'descripcion']);
+/**
+ * Lee el Excel de artículos sin tocar la base. `costo` queda en null cuando el archivo no trae
+ * la columna o la celda viene vacía o inválida: al guardar, null significa "conserva el que tenía".
+ */
+export function leerArticulos(buffer) {
+  const { hoja, columnas, titulos, filas } = leerFilas(buffer, ALIAS_ARTICULOS, ['codigo', 'descripcion']);
   const mapa = new Map();
   for (const f of filas) {
     const codigo = textoCodigo(f.codigo);
     if (!codigo || codigo === 'CODIGO' || codigo === 'ID_ART') continue;
     const factor = numero(f.factor);
+    const costo = numero(f.costo);
     mapa.set(codigo, {
       codigo: codigo.slice(0, 60),
       descripcion: String(f.descripcion ?? '').trim(),
       unidad_menor: (String(f.unidad_menor ?? '').trim().toUpperCase() || 'UND').slice(0, 20),
       unidad_mayor: (String(f.unidad_mayor ?? '').trim().toUpperCase() || String(f.unidad_menor ?? '').trim().toUpperCase() || 'UND').slice(0, 20),
       factor: Number.isFinite(factor) && factor > 0 ? factor : 1,
-      inactivo: f.inactivo !== undefined ? esVerdadero(f.inactivo) : false
+      inactivo: f.inactivo !== undefined ? esVerdadero(f.inactivo) : false,
+      costo: Number.isFinite(costo) && costo >= 0 ? costo : null
     });
   }
   const lista = [...mapa.values()];
   if (lista.length === 0) throw new CuadreError(400, 'El archivo de artículos no tiene filas válidas.');
+  return { hoja, columnas, columna_costo: titulos.costo ?? null, lista };
+}
+
+export async function importarArticulos(buffer) {
+  const { hoja, columnas, columna_costo, lista } = leerArticulos(buffer);
 
   await enTransaccion(async (c) => {
     const LOTE = 2000;
     for (let i = 0; i < lista.length; i += LOTE) {
       const lote = lista.slice(i, i + LOTE);
       await c.query(`
-        INSERT INTO cuadre_articulos (codigo, descripcion, unidad_menor, unidad_mayor, factor, inactivo, actualizado_en)
-        SELECT * , NOW() FROM UNNEST($1::varchar[], $2::text[], $3::varchar[], $4::varchar[], $5::numeric[], $6::boolean[])
+        INSERT INTO cuadre_articulos (codigo, descripcion, unidad_menor, unidad_mayor, factor, inactivo, costo, actualizado_en)
+        SELECT n.codigo, n.descripcion, n.unidad_menor, n.unidad_mayor, n.factor, n.inactivo,
+               COALESCE(n.costo, previo.costo, 0), NOW()
+        FROM UNNEST($1::varchar[], $2::text[], $3::varchar[], $4::varchar[], $5::numeric[], $6::boolean[], $7::numeric[])
+          AS n(codigo, descripcion, unidad_menor, unidad_mayor, factor, inactivo, costo)
+        LEFT JOIN cuadre_articulos previo ON previo.codigo = n.codigo
         ON CONFLICT (codigo) DO UPDATE SET
           descripcion = EXCLUDED.descripcion,
           unidad_menor = EXCLUDED.unidad_menor,
           unidad_mayor = EXCLUDED.unidad_mayor,
           factor = EXCLUDED.factor,
           inactivo = EXCLUDED.inactivo,
+          costo = EXCLUDED.costo,
           actualizado_en = NOW()
       `, [
         lote.map(a => a.codigo), lote.map(a => a.descripcion), lote.map(a => a.unidad_menor),
-        lote.map(a => a.unidad_mayor), lote.map(a => a.factor), lote.map(a => a.inactivo)
+        lote.map(a => a.unidad_mayor), lote.map(a => a.factor), lote.map(a => a.inactivo), lote.map(a => a.costo)
       ]);
     }
   });
-  return { hoja, columnas, articulos: lista.length };
+  return {
+    hoja, columnas,
+    articulos: lista.length,
+    columna_costo,
+    filas_sin_costo: columna_costo === null ? null : lista.filter(a => a.costo === null).length
+  };
 }
 
 export async function importarExistencias(jornadaId, buffer, nombreArchivo, { nota = '', cargadoPor = null } = {}) {
@@ -833,7 +869,7 @@ export function eliminarLinea(lineaId, usuario) {
 // Los artículos con existencia en el sistema que nadie contó quedan como
 // "sin contar" y NO entran en la medición del error.
 // ────────────────────────────────────────────────────────────────────────────
-async function calcularFilasCuadre(c, jornadaId) {
+export async function calcularFilasCuadre(c, jornadaId) {
   const { rows } = await c.query(`
     WITH bods AS (
       SELECT bodega_codigo FROM cuadre_jornada_bodegas WHERE jornada_id = $1
@@ -865,6 +901,7 @@ async function calcularFilasCuadre(c, jornadaId) {
     )
     SELECT u.a AS articulo_codigo, u.b AS bodega_codigo,
            art.descripcion, COALESCE(art.unidad_menor, 'UND') AS unidad,
+           COALESCE(art.costo, 0) AS costo,
            COALESCE(sis.cantidad, 0) AS sistema,
            con.total AS conteo,
            rec.total AS reconteo,
@@ -885,6 +922,7 @@ async function calcularFilasCuadre(c, jornadaId) {
     const contado = conteo !== null || reconteo !== null;
     const final = reconteo !== null ? reconteo : (conteo !== null ? conteo : null);
     const diferencia = contado ? redondear(final - sistema) : null;
+    const costo = num(r.costo) || 0;
     let estado;
     if (!contado) estado = r.marcado_reconteo ? 'PENDIENTE_RECONTEO' : 'SIN_CONTAR';
     else if (r.marcado_reconteo && reconteo === null) estado = 'PENDIENTE_RECONTEO';
@@ -897,6 +935,8 @@ async function calcularFilasCuadre(c, jornadaId) {
       unidad: r.unidad,
       sistema, conteo, reconteo,
       final, diferencia,
+      costo,
+      valor_diferencia: valorizar(diferencia, costo),
       marcado_reconteo: r.marcado_reconteo,
       estado
     };
@@ -905,10 +945,15 @@ async function calcularFilasCuadre(c, jornadaId) {
 
 const redondear = (n) => Math.round(n * 10000) / 10000;
 
-function resumir(filas) {
+/** Diferencia en pesos (null si no se ha contado). El `|| 0` evita el -0 de los artículos sin costo. */
+const valorizar = (diferencia, costo) => (diferencia === null ? null : redondear(diferencia * costo) || 0);
+
+export function resumir(filas) {
   const base = () => ({
     articulos: 0, contados: 0, cuadran: 0, con_diferencia: 0,
-    sobrante_unidades: 0, faltante_unidades: 0, sin_contar: 0, pendientes_reconteo: 0
+    sobrante_unidades: 0, faltante_unidades: 0, sin_contar: 0, pendientes_reconteo: 0,
+    valor_sobrante: 0, valor_faltante: 0,
+    diferencias_sin_costo: 0   // tienen diferencia pero costo 0: no suman en los valores
   });
   const total = base();
   const porBodega = {};
@@ -923,8 +968,14 @@ function resumir(filas) {
       if (f.diferencia === 0) g.cuadran++;
       else {
         g.con_diferencia++;
-        if (f.diferencia > 0) g.sobrante_unidades += f.diferencia;
-        else g.faltante_unidades += -f.diferencia;
+        if (!f.costo) g.diferencias_sin_costo++;
+        if (f.diferencia > 0) {
+          g.sobrante_unidades += f.diferencia;
+          g.valor_sobrante += f.valor_diferencia;
+        } else {
+          g.faltante_unidades += -f.diferencia;
+          g.valor_faltante -= f.valor_diferencia;
+        }
       }
     }
   }
@@ -932,6 +983,8 @@ function resumir(filas) {
     ...g,
     sobrante_unidades: redondear(g.sobrante_unidades),
     faltante_unidades: redondear(g.faltante_unidades),
+    valor_sobrante: redondear(g.valor_sobrante),
+    valor_faltante: redondear(g.valor_faltante),
     exactitud_pct: g.contados ? Math.round((g.cuadran / g.contados) * 1000) / 10 : null
   });
   return {
@@ -984,7 +1037,7 @@ export function obtenerCuadre(jornadaId, { bodega, filtro = 'todos', q = '', lim
 // Si alguna bodega con existencia en el sistema no se ha contado, el artículo
 // queda INCOMPLETO para no confundir "sin contar" con "faltante".
 // ────────────────────────────────────────────────────────────────────────────
-function consolidarPorArticulo(filas) {
+export function consolidarPorArticulo(filas) {
   const grupos = new Map();
   for (const f of filas) {
     if (!grupos.has(f.articulo_codigo)) grupos.set(f.articulo_codigo, []);
@@ -1012,6 +1065,8 @@ function consolidarPorArticulo(filas) {
       sistema_total: redondear(lista.reduce((s, f) => s + f.sistema, 0)),
       contado_total: contadas.length ? redondear(contadas.reduce((s, f) => s + f.final, 0)) : null,
       diferencia_neta: neto,
+      costo: lista[0].costo,
+      valor_diferencia_neta: valorizar(neto, lista[0].costo),
       faltante_bruto: faltante,
       sobrante_bruto: sobrante,
       compensado: faltante > 0 && sobrante > 0,
@@ -1025,18 +1080,26 @@ function consolidarPorArticulo(filas) {
   return articulos;
 }
 
-function resumirArticulos(articulos) {
+export function resumirArticulos(articulos) {
   const r = {
     articulos: articulos.length, en_varias_bodegas: 0, cuadran: 0, con_faltante: 0, con_sobrante: 0,
-    compensados: 0, incompletos: 0, sin_contar: 0, faltante_neto_total: 0, sobrante_neto_total: 0
+    compensados: 0, incompletos: 0, sin_contar: 0, faltante_neto_total: 0, sobrante_neto_total: 0,
+    valor_faltante: 0, valor_sobrante: 0, diferencias_sin_costo: 0
   };
   for (const a of articulos) {
     if (a.num_bodegas > 1) r.en_varias_bodegas++;
     if (a.compensado) r.compensados++;
+    if ((a.estado === 'FALTANTE' || a.estado === 'SOBRANTE') && !a.costo) r.diferencias_sin_costo++;
     if (a.estado === 'CUADRA') r.cuadran++;
-    else if (a.estado === 'FALTANTE') { r.con_faltante++; r.faltante_neto_total -= a.diferencia_neta; }
-    else if (a.estado === 'SOBRANTE') { r.con_sobrante++; r.sobrante_neto_total += a.diferencia_neta; }
-    else if (a.estado === 'INCOMPLETO') r.incompletos++;
+    else if (a.estado === 'FALTANTE') {
+      r.con_faltante++;
+      r.faltante_neto_total -= a.diferencia_neta;
+      r.valor_faltante -= a.valor_diferencia_neta;
+    } else if (a.estado === 'SOBRANTE') {
+      r.con_sobrante++;
+      r.sobrante_neto_total += a.diferencia_neta;
+      r.valor_sobrante += a.valor_diferencia_neta;
+    } else if (a.estado === 'INCOMPLETO') r.incompletos++;
     else if (a.estado === 'SIN_CONTAR') r.sin_contar++;
   }
   const completos = r.cuadran + r.con_faltante + r.con_sobrante;
@@ -1044,6 +1107,8 @@ function resumirArticulos(articulos) {
     ...r,
     faltante_neto_total: redondear(r.faltante_neto_total),
     sobrante_neto_total: redondear(r.sobrante_neto_total),
+    valor_faltante: redondear(r.valor_faltante),
+    valor_sobrante: redondear(r.valor_sobrante),
     exactitud_pct: completos ? Math.round((r.cuadran / completos) * 1000) / 10 : null
   };
 }
@@ -1226,10 +1291,12 @@ export function exportarCuadreExcel(jornadaId) {
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(hojaResumen), 'Resumen');
 
     const hojaDetalle = [
-      ['Bodega', 'Código', 'Descripción', 'Unidad', 'Sistema', 'Conteo', 'Reconteo', 'Cantidad final', 'Diferencia', 'Estado'],
+      ['Bodega', 'Código', 'Descripción', 'Unidad', 'Sistema', 'Conteo', 'Reconteo', 'Cantidad final', 'Diferencia',
+        'Costo unitario', 'Valor diferencia', 'Estado'],
       ...filas.map(f => [
         f.bodega_codigo, f.articulo_codigo, f.descripcion, f.unidad, f.sistema,
-        f.conteo ?? '', f.reconteo ?? '', f.final ?? '', f.diferencia ?? '', f.estado.replace('_', ' ')
+        f.conteo ?? '', f.reconteo ?? '', f.final ?? '', f.diferencia ?? '',
+        f.costo, f.valor_diferencia ?? '', f.estado.replace('_', ' ')
       ])
     ];
     XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(hojaDetalle), 'Detalle');
@@ -1242,10 +1309,10 @@ export function exportarCuadreExcel(jornadaId) {
       .join('; ');
     const hojaArticulos = [
       ['Código', 'Descripción', 'Unidad', 'Bodegas', 'Sistema total', 'Contado total', 'Diferencia neta',
-        'Faltante en bodegas', 'Sobrante en bodegas', 'Estado', 'Sin contar en', 'Detalle por bodega'],
+        'Costo unitario', 'Valor diferencia neta', 'Faltante en bodegas', 'Sobrante en bodegas', 'Estado', 'Sin contar en', 'Detalle por bodega'],
       ...articulos.map(a => [
         a.articulo_codigo, a.descripcion, a.unidad, a.num_bodegas, a.sistema_total, a.contado_total ?? '',
-        a.diferencia_neta ?? '', a.faltante_bruto, a.sobrante_bruto, a.estado.replace('_', ' '),
+        a.diferencia_neta ?? '', a.costo, a.valor_diferencia_neta ?? '', a.faltante_bruto, a.sobrante_bruto, a.estado.replace('_', ' '),
         a.bodegas_sin_contar.join(', '), detalleBodegas(a)
       ])
     ];

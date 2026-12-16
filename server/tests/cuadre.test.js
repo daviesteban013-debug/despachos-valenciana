@@ -1,0 +1,124 @@
+// Pruebas del cuadre de inventario:  npm run test:cuadre
+//
+// La mayoría usa funciones puras y no necesita base de datos. Las que sí la necesitan solo
+// corren con TEST_DATABASE_URL definida (un PostgreSQL de pruebas, nunca el de producción).
+import test, { after } from 'node:test';
+import assert from 'node:assert/strict';
+import * as XLSX from 'xlsx';
+
+// db.js carga el .env al importarse. Se fija DATABASE_URL ANTES de importar el servicio para
+// que las pruebas no puedan llegar a la base real: sin base de pruebas apunta a un puerto muerto.
+const BASE_PRUEBAS = process.env.TEST_DATABASE_URL || '';
+process.env.DATABASE_URL = BASE_PRUEBAS || 'postgres://nadie:nada@127.0.0.1:1/sin_base';
+const cuadre = await import('../services/cuadreService.js');
+
+const excel = (filas) => {
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(filas), 'Hoja1');
+  return XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+};
+const costos = (lista) => Object.fromEntries(lista.map(a => [a.codigo, a.costo]));
+
+// Cliente de mentira: devuelve las filas que entregaría la consulta del cuadre
+const clienteCon = (filas) => ({ query: async () => ({ rows: filas }) });
+const fila = (articulo, bodega, sistema, conteo, costo) => ({
+  articulo_codigo: articulo, bodega_codigo: bodega, descripcion: `Artículo ${articulo}`, unidad: 'UND',
+  costo: String(costo), sistema: String(sistema), conteo: conteo === null ? null : String(conteo),
+  reconteo: null, marcado_reconteo: false
+});
+
+test('costo: se lee de la columna y acepta formato colombiano', () => {
+  const r = cuadre.leerArticulos(excel([
+    ['Código', 'Descripción', 'Costo'],
+    ['A1', 'Alambre', 1500.25],
+    ['A2', 'Puntilla', '1.234,5'],
+    ['A3', 'Regalo', 0]
+  ]));
+  assert.equal(r.columna_costo, 'Costo');
+  assert.deepEqual(costos(r.lista), { A1: 1500.25, A2: 1234.5, A3: 0 });
+});
+
+test('costo: sin la columna queda en null (conservar), no en 0', () => {
+  const r = cuadre.leerArticulos(excel([['Código', 'Descripción'], ['A1', 'Alambre']]));
+  assert.equal(r.columna_costo, null);
+  assert.deepEqual(costos(r.lista), { A1: null });
+});
+
+test('costo: celdas vacías, con texto o negativas también se conservan', () => {
+  const r = cuadre.leerArticulos(excel([
+    ['Código', 'Descripción', 'Costo'], ['A1', 'Vacío', ''], ['A2', 'Texto', 'N/A'], ['A3', 'Negativo', -10]
+  ]));
+  assert.deepEqual(costos(r.lista), { A1: null, A2: null, A3: null });
+});
+
+test('costo: si vienen promedio, último y el calculado, manda el calculado', () => {
+  const r = cuadre.leerArticulos(excel([
+    ['Código', 'Descripción', 'Costo promedio', 'Último costo', 'Costo'], ['A1', 'Alambre', 100, 120, 120]
+  ]));
+  assert.equal(r.columna_costo, 'Costo');
+  assert.deepEqual(costos(r.lista), { A1: 120 });
+});
+
+test('diferencias valorizadas por bodega y en el resumen', async () => {
+  const filas = await cuadre.calcularFilasCuadre(clienteCon([
+    fila('A', '00', 10, 8, 1000.5),     // faltan 2
+    fila('A', '01', 5, 6, 1000.5),      // sobra 1
+    fila('B', '00', 4, 1, 0),           // faltan 3 pero no tiene costo
+    fila('C', '00', 7, null, 500)       // sin contar
+  ]), 1);
+  assert.deepEqual(filas.map(f => f.valor_diferencia), [-2001, 1000.5, 0, null]);
+
+  const { total, por_bodega } = cuadre.resumir(filas);
+  assert.equal(total.valor_faltante, 2001);
+  assert.equal(total.valor_sobrante, 1000.5);
+  assert.equal(total.diferencias_sin_costo, 1);
+  assert.equal(por_bodega['01'].valor_faltante, 0);
+  assert.equal(por_bodega['01'].valor_sobrante, 1000.5);
+});
+
+test('por artículo se valoriza la diferencia neta, no la bruta', async () => {
+  const filas = await cuadre.calcularFilasCuadre(clienteCon([
+    fila('A', '00', 10, 8, 1000), fila('A', '01', 5, 6, 1000),   // neto −1
+    fila('B', '00', 2, 5, 200),                                  // neto +3
+    fila('C', '00', 7, null, 500)                                // sin contar
+  ]), 1);
+  const articulos = cuadre.consolidarPorArticulo(filas);
+  assert.deepEqual(articulos.map(a => a.valor_diferencia_neta), [-1000, 600, null]);
+
+  const r = cuadre.resumirArticulos(articulos);
+  assert.equal(r.valor_faltante, 1000);
+  assert.equal(r.valor_sobrante, 600);
+  assert.equal(r.diferencias_sin_costo, 0);
+});
+
+// ── Con base de datos de pruebas ────────────────────────────────────────────
+const conBase = { skip: BASE_PRUEBAS ? false : 'define TEST_DATABASE_URL para correrla' };
+const CODIGO = 'ZZ-PRUEBA-COSTO';
+
+async function consultar(sql, params) {
+  const { getDbClient } = await import('../config/db.js');
+  const c = await getDbClient();
+  assert.ok(c, 'no hay conexión con TEST_DATABASE_URL');
+  try { return (await c.query(sql, params)).rows; } finally { c.release(); }
+}
+
+test('importar sin la columna costo conserva el costo guardado', conBase, async () => {
+  await cuadre.inicializarTablasCuadre();
+  const importar = (...filas) => cuadre.importarArticulos(excel(filas));
+  const guardado = async () => Number((await consultar('SELECT costo FROM cuadre_articulos WHERE codigo = $1', [CODIGO]))[0].costo);
+
+  await importar(['Código', 'Descripción'], [CODIGO, 'Nuevo sin costo']);
+  assert.equal(await guardado(), 0);
+  await importar(['Código', 'Descripción', 'Costo'], [CODIGO, 'Con costo', '1.234,5']);
+  assert.equal(await guardado(), 1234.5);
+  await importar(['Código', 'Descripción'], [CODIGO, 'Otra vez sin la columna']);
+  assert.equal(await guardado(), 1234.5);
+  await importar(['Código', 'Descripción', 'Costo'], [CODIGO, 'Celda vacía', '']);
+  assert.equal(await guardado(), 1234.5);
+  await importar(['Código', 'Descripción', 'Costo'], [CODIGO, 'Costo en cero', 0]);
+  assert.equal(await guardado(), 0);
+});
+
+after(async () => {
+  if (BASE_PRUEBAS) await consultar('DELETE FROM cuadre_articulos WHERE codigo = $1', [CODIGO]);
+});
