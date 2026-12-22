@@ -1,0 +1,36 @@
+# El plan gratis de Render duerme el servidor tras 15 minutos sin peticiones y tarda cerca de un minuto
+# en despertar. Durante los días del inventario se le hace una petición cada pocos minutos.
+#
+# Es un respaldo: GitHub puede atrasar o saltarse ejecuciones. Lo principal sigue siendo dejar la app
+# abierta en un computador.
+#
+# Solo del 22 al 31 de diciembre, de 5 a. m. a 7 p. m. de Colombia: Render da 750 horas gratis al mes.
+# /api/health no consulta la base, así que no gasta horas de Neon.
+name: Servidor despierto
+
+on:
+  schedule:
+    - cron: '*/10 10-23 22-31 12 *' # hora UTC; Colombia es UTC-5
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: servidor-despierto
+  cancel-in-progress: false
+
+jobs:
+  llamar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Consultar el servidor dos veces, con 6 minutos entre una y otra
+        run: |
+          llamar() {
+            curl --fail --silent --show-error --output /dev/null --max-time 90 --retry 3 --retry-delay 5 \
+              --write-out 'respondió %{http_code} en %{time_total} s\n' \
+              https://despachos-valenciana.onrender.com/api/health
+          }
+          llamar
+          sleep 360
+          llamar
