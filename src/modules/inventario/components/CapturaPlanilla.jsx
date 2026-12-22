@@ -16,7 +16,7 @@ function MarcaExistencia({ articulo, enDespachos }) {
   const situacion = enDespachos ? null : situacionExistencia(articulo);
   if (!situacion) return null;
   const [texto, color] = {
-    EN_BODEGA: ['En sistema:', 'bg-emerald-100 text-emerald-800'],
+    EN_BODEGA: ['En sistema', 'bg-emerald-100 text-emerald-800'],
     EN_OTRA: ['En otra bodega', 'bg-amber-100 text-amber-800'],
     NINGUNA: ['Sin existencias en el TNS', 'bg-slate-100 text-slate-600']
   }[situacion];
