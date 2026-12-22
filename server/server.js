@@ -158,6 +158,11 @@ app.set('trust proxy', PROXIES_DE_CONFIANZA); // de quién se acepta X-Forwarded
 const PORT = process.env.PORT || 3001;
 
 const httpServer = createServer(app);
+// Por defecto Node cierra a los 5 segundos las conexiones sin uso. Si el servidor está ocupado (por
+// ejemplo, armando un Excel), puede cerrar una por la que acaba de llegar una petición, y a quien
+// estaba guardando le sale un error de conexión. Render pide subir estos dos valores para evitarlo.
+httpServer.keepAliveTimeout = 120 * 1000;
+httpServer.headersTimeout = 125 * 1000; // siempre mayor que el anterior
 export const io = new Server(httpServer, {
   cors: {
     origin: allowedOrigins.length > 0 ? allowedOrigins : false,
